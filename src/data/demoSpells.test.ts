@@ -1,5 +1,9 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { demoSpells } from "@/data/demoSpells";
+import sigils from "@/data/sigils.json";
+import signLibrary from "@/data/signs.json";
 
 describe("demoSpells", () => {
   it("contains eight unique, battle-ready spell definitions", () => {
@@ -11,6 +15,7 @@ describe("demoSpells", () => {
       expect(spell.battleUses).toBeGreaterThan(0);
       expect(spell.basePower).toBeGreaterThan(0);
       expect(spell.designImage).toMatch(/^\/spell-designs\/.+\.svg$/);
+      expect(existsSync(join("public", spell.designImage))).toBe(true);
     }
   });
 
@@ -41,20 +46,56 @@ describe("demoSpells", () => {
       light_beam: ["light", "column"],
       pyreball: ["fire", "levitation"],
     });
+  });
 
-    for (const spell of demoSpells) {
-      expect(spell.librarySourceUrl).toMatch(
-        /^https:\/\/witchhatatelier\.telepedia\.net/,
+  it.each(demoSpells)("matches both source libraries for $name", (spell) => {
+    expect(spell.librarySourceUrl).toBe(signLibrary.generatedFrom.sourcePage);
+    expect(spell.publicName).not.toHaveLength(0);
+    expect(spell.formationDescription).not.toHaveLength(0);
+
+    const recipe = [
+      ...sigils
+        .filter((sigil) => sigil.spellsUsing.some((name) => name === spell.name))
+        .map(({ id, name, componentType, assetPath }) => ({
+          id,
+          name,
+          kind: componentType,
+          assetPath,
+        })),
+      ...signLibrary.signs
+        .filter((sign) => {
+          const inverted = spell.id === "sand_cage" && sign.id === "crush";
+          return sign.spellsUsing.includes(
+            inverted ? "Sand Cage (Inverted)" : spell.name,
+          );
+        })
+        .map(({ id, name, kind, vector }) => ({
+          id,
+          name,
+          kind,
+          assetPath:
+            id === "region"
+              ? "/vectors/signs/Region_Sign_Demo.svg"
+              : `/vectors/signs/${vector.suggestedFileName}`,
+        })),
+    ];
+
+    expect(spell.libraryComponents).toHaveLength(recipe.length);
+    for (const component of recipe) {
+      expect(spell.libraryComponents).toContainEqual(
+        expect.objectContaining(component),
       );
-      expect(spell.publicName).not.toHaveLength(0);
-      expect(spell.formationDescription).not.toHaveLength(0);
-
-      for (const component of spell.libraryComponents) {
-        expect(component.assetPath).toMatch(
-          /^\/vectors\/(signs|sigils)\/.+\.svg$/,
-        );
-        expect(component.role).not.toHaveLength(0);
-      }
     }
+    for (const component of spell.libraryComponents) {
+      expect(component.role).toMatch(/\S/);
+      expect(existsSync(join("public", component.assetPath))).toBe(true);
+    }
+  });
+
+  it("describes Sand Cage as inverted Crush, which reforms sand", () => {
+    const cage = demoSpells.find((spell) => spell.id === "sand_cage")!;
+    const crush = cage.libraryComponents.find((entry) => entry.id === "crush")!;
+    expect(cage.formationDescription).toMatch(/inverted Crush/i);
+    expect(crush.role).toMatch(/inverted.*reform/i);
   });
 });

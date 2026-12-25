@@ -1,35 +1,58 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import {
-  ArrowLeft,
-  BookOpen,
-  Droplet,
-  Play,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react";
+import { useEffect, useState } from "react";
+import { BookOpen, Check, Droplet, Feather, PenTool, RotateCcw, Swords } from "lucide-react";
 import GrimoirePreview from "@/components/GrimoirePreview";
 import SpellFormula from "@/components/SpellFormula";
 import SpellList from "@/components/SpellList";
 import SpellTraceCanvas from "@/components/SpellTraceCanvas";
 import { demoSpellById, demoSpells } from "@/data/demoSpells";
-import {
-  qualityLabel,
-  type CircleQualityResult,
-} from "@/lib/circleQuality";
+import { qualityLabel, type CircleQualityResult } from "@/lib/circleQuality";
 import {
   canAffordSpell,
+  INK_BUDGET,
   createPreparedSpell,
   loadGrimoire,
+  qualityMultiplier,
   saveGrimoire,
   spentPreparationInk,
   type PreparedSpell,
 } from "@/lib/grimoireStorage";
 
-const INK_BUDGET = 100;
+function TraceFeedback({ quality }: { quality: CircleQualityResult | null }) {
+  if (!quality) {
+    return (
+      <>
+        <PenTool className="size-4 text-[#91602c]" aria-hidden="true" />
+        Trace the dashed ring in one stroke.
+      </>
+    );
+  }
+  if (!quality.acceptable) {
+    if (quality.coverage < 0.9) return "Follow the whole dashed ring in one stroke.";
+    if (quality.closure < 0.42) return "Finish where you started to close the ring.";
+    if (quality.roundness < 0.5) return "Stay closer to the dashed ring. Try again.";
+    return "Trace once around the ring without skipping.";
+  }
+  const power = qualityMultiplier(Number(quality.score.toFixed(3)));
+  return (
+    <>
+      <Check className="size-4" aria-hidden="true" />
+      <strong>{qualityLabel(quality.score)} · {Math.round(quality.score * 100)}%</strong>
+      <span>{Math.round(power * 100)}% power</span>
+    </>
+  );
+}
+
+function Corner() {
+  return (
+    <svg viewBox="0 0 48 48" className="size-10" fill="none" stroke="#bd955c" aria-hidden="true">
+      <path d="M3 45V3H45 M8 32V8H32 M3 28Q8 12 28 3 M4 4L21 21" />
+      <path d="M13 13L21 16L25 25L16 21Z" fill="#d5af6c" />
+    </svg>
+  );
+}
 
 export default function SpellPreparationScreen() {
   const router = useRouter();
@@ -38,240 +61,186 @@ export default function SpellPreparationScreen() {
   const [quality, setQuality] = useState<CircleQualityResult | null>(null);
   const [traceKey, setTraceKey] = useState(0);
   const [restored, setRestored] = useState(false);
+  const [storageError, setStorageError] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setPrepared(loadGrimoire());
+      const id = new URLSearchParams(window.location.search).get("spell");
+      if (id && demoSpellById.has(id)) setSelectedId(id);
+      try {
+        setPrepared(loadGrimoire());
+      } catch {
+        setStorageError(true);
+      }
       setRestored(true);
     }, 0);
-
     return () => window.clearTimeout(timer);
   }, []);
 
-  const selectedSpell = demoSpellById.get(selectedId) ?? demoSpells[0];
-  const spentInk = spentPreparationInk(prepared);
-  const remainingInk = INK_BUDGET - spentInk;
-  const canBind =
-    quality?.acceptable === true &&
-    canAffordSpell(spentInk, INK_BUDGET, selectedSpell);
-  const qualityPercent = quality ? Math.round(quality.score * 100) : 0;
-  const qualityMessage = useMemo(() => {
-    if (!quality) return "Trace the outer ring in one continuous motion.";
-    if (!quality.acceptable) {
-      return quality.coverage < 0.72
-        ? "Complete more of the ring before closing it."
-        : "Bring the endpoints together and keep the radius steadier.";
-    }
-    return `${qualityLabel(quality.score)} preparation. This page will cast at ${
-      65 + Math.round(quality.score * 65)
-    }% power.`;
-  }, [quality]);
+  const spell = demoSpellById.get(selectedId) ?? demoSpells[0];
+  const spent = spentPreparationInk(prepared);
+  const remaining = INK_BUDGET - spent;
+  const affordable = canAffordSpell(spent, INK_BUDGET, spell);
+  const canBind = restored && affordable && quality?.acceptable;
+  const canEnter = restored && prepared.length > 0;
 
-  const bindSpell = () => {
-    if (!quality || !canBind) return;
-
-    setPrepared((current) => [
-      ...current,
-      createPreparedSpell(selectedSpell, quality.score),
-    ]);
+  function clearTrace() {
     setQuality(null);
-    setTraceKey((current) => current + 1);
-  };
+    setTraceKey((key) => key + 1);
+  }
 
-  const removePrepared = (preparedId: string) => {
-    setPrepared((current) =>
-      current.filter((spell) => spell.preparedId !== preparedId),
-    );
-  };
+  function saveDraft(pages: PreparedSpell[]) {
+    try {
+      const saved = saveGrimoire(pages);
+      setPrepared(pages);
+      setStorageError(!saved);
+      return true;
+    } catch {
+      setStorageError(true);
+      return false;
+    }
+  }
 
-  const startBattle = () => {
-    if (prepared.length === 0) return;
-    saveGrimoire(prepared);
-    router.push("/arena");
-  };
+  function bindSpell() {
+    if (!canBind || !quality) return;
+    const page = createPreparedSpell(spell, quality.score);
+    if (saveDraft([...prepared, page])) clearTrace();
+  }
 
   return (
-    <main className="game-page min-h-screen text-ink">
-      <div className="mx-auto w-full max-w-[1500px] px-4 py-5 sm:px-6 lg:px-8">
-        <header className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#17152b]/95 px-4 py-3 text-white shadow-xl">
-          <div className="flex items-center gap-3">
-            <Link
-              href="/"
-              aria-label="Back to signs and sigils"
-              className="grid h-10 w-10 place-items-center rounded-xl border border-white/15 bg-white/5 text-white/75 transition hover:bg-white/10 hover:text-white"
-            >
-              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            </Link>
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-[#d9bd70]">
-                Ink Grimoire Arena
-              </p>
-              <h1 className="font-[family-name:var(--font-cinzel)] text-xl font-semibold sm:text-2xl">
-                Prepare your spellbook
-              </h1>
-            </div>
+    <main className="mx-auto w-full max-w-[1480px] px-2 py-2 text-[#181826] sm:px-5 lg:py-4 xl:px-7">
+      <h1 className="sr-only">Prepare your spellbook</h1>
+      <div className="paper-grain grid rounded-xl border border-[#cbb68f] bg-[#faf6ec] shadow-[0_8px_30px_#51371112] lg:h-[clamp(610px,calc(100svh-108px),790px)] lg:grid-cols-[27%_46%_27%] lg:grid-rows-[minmax(0,1fr)]">
+        <section className="flex min-w-0 flex-col px-3 pt-2 lg:p-4 xl:p-5">
+          <div className="flex items-center justify-between gap-2 lg:mb-2 lg:border-b lg:border-[#91602c]/25 lg:pb-3">
+            <h2 className="flex items-center gap-2 font-display text-base font-semibold lg:text-xl">
+              <Feather className="size-5 text-[#91602c]" aria-hidden="true" />
+              Choose a spell
+            </h2>
+            <span className="flex items-center gap-1 text-xs font-semibold text-[#795127] lg:hidden">
+              <Droplet className="size-3.5" aria-hidden="true" />{remaining} ink left
+            </span>
+          </div>
+          <SpellList
+            spells={demoSpells}
+            selectedId={spell.id}
+            spentInk={spent}
+            inkBudget={INK_BUDGET}
+            onSelect={(id) => {
+              if (!restored || id === spell.id) return;
+              setSelectedId(id);
+              clearTrace();
+            }}
+          />
+        </section>
+
+        <section className="relative flex min-w-0 flex-col justify-between border-y border-[#91602c]/30 bg-[radial-gradient(ellipse_at_center,#fffdf6_30%,#fbf4e4_80%,#f1e4cb)] px-3 py-3 text-center lg:border-x lg:border-y-0 lg:px-6 lg:py-5">
+          <div className="pointer-events-none absolute top-2 left-2 hidden lg:block"><Corner /></div>
+          <div className="pointer-events-none absolute top-2 right-2 hidden -scale-x-100 lg:block"><Corner /></div>
+          <div>
+            <h2 className="font-display text-xl leading-tight font-bold text-[#382548] sm:text-2xl xl:text-[28px]">
+              {spell.name}
+            </h2>
+            <p className="mx-auto mt-1 max-w-md text-[13px] leading-[18px] text-[#5b504a] sm:text-sm">
+              {spell.effectDescription}
+            </p>
+            <SpellFormula spell={spell} compact />
           </div>
 
-          <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 px-4 py-2">
-            <Droplet className="h-5 w-5 text-[#d9bd70]" aria-hidden="true" />
-            <div>
-              <p className="text-[10px] uppercase tracking-widest text-white/55">
-                Preparation ink
-              </p>
-              <p className="font-mono text-lg font-bold">
-                {remainingInk}
-                <span className="text-sm font-normal text-white/45">
-                  {" "}
-                  / {INK_BUDGET}
-                </span>
-              </p>
-            </div>
-          </div>
-        </header>
+          <SpellTraceCanvas
+            key={`${spell.id}-${traceKey}`}
+            spell={spell}
+            onQualityChange={setQuality}
+          />
 
-        <div className="grid gap-5 xl:grid-cols-[330px_minmax(430px,1fr)_390px]">
-          <section className="rounded-2xl border border-[var(--color-line)] bg-[rgba(250,245,232,0.94)] p-4 shadow-xl">
-            <div className="mb-4">
-              <p className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--color-gold)]">
-                Known designs
-              </p>
-              <h2 className="mt-1 font-[family-name:var(--font-cinzel)] text-xl font-semibold">
-                Choose a spell
-              </h2>
-            </div>
-            <SpellList
-              spells={demoSpells}
-              selectedId={selectedSpell.id}
-              spentInk={spentInk}
-              inkBudget={INK_BUDGET}
-              onSelect={(spellId) => {
-                setSelectedId(spellId);
-                setQuality(null);
-                setTraceKey((current) => current + 1);
-              }}
-            />
-          </section>
-
-          <section className="rounded-2xl border border-[var(--color-line)] bg-[rgba(250,245,232,0.96)] p-4 shadow-xl sm:p-6">
-            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <p
-                  className="text-xs font-bold uppercase tracking-[0.18em]"
-                  style={{ color: selectedSpell.accent }}
-                >
-                  {selectedSpell.element} · complexity {selectedSpell.complexity}
-                </p>
-                <h2 className="mt-1 font-[family-name:var(--font-cinzel)] text-2xl font-semibold">
-                  {selectedSpell.name}
-                </h2>
-                <p className="mt-2 max-w-2xl text-sm leading-6 text-ink-soft">
-                  {selectedSpell.effectDescription}
-                </p>
-              </div>
-              <div className="rounded-xl border border-[var(--color-line)] bg-white/60 px-3 py-2 text-right">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-ink-faint">
-                  Page cost
-                </p>
-                <p className="font-mono text-xl font-bold">
-                  {selectedSpell.preparationInkCost} ink
-                </p>
-              </div>
-            </div>
-
-            <div className="mb-5">
-              <SpellFormula spell={selectedSpell} compact />
-            </div>
-
-            <SpellTraceCanvas
-              key={`${selectedSpell.id}-${traceKey}`}
-              spell={selectedSpell}
-              onQualityChange={setQuality}
-            />
-
+          <div className="mx-auto w-full max-w-sm">
             <div
-              className={`mx-auto mt-4 max-w-[520px] rounded-xl border p-4 ${
-                quality?.acceptable
-                  ? "border-emerald-300 bg-emerald-50"
-                  : quality
-                    ? "border-amber-300 bg-amber-50"
-                    : "border-[var(--color-line)] bg-white/50"
+              id="trace-feedback"
+              role="status"
+              className={`flex min-h-8 items-center justify-center gap-2 text-[13px] leading-4 sm:text-sm ${
+                quality?.acceptable ? "text-[#285949]" : quality || !affordable ? "text-[#933d22]" : "text-[#463951]"
               }`}
-              aria-live="polite"
             >
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2">
-                  {quality?.acceptable ? (
-                    <ShieldCheck
-                      className="h-5 w-5 text-emerald-700"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Sparkles
-                      className="h-5 w-5 text-[var(--color-gold)]"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <p className="font-semibold">
-                    {quality ? qualityLabel(quality.score) : "Awaiting trace"}
-                  </p>
-                </div>
-                <span className="font-mono text-lg font-bold">
-                  {quality ? `${qualityPercent}%` : "--"}
-                </span>
-              </div>
-              <p className="mt-2 text-sm leading-5 text-ink-soft">
-                {qualityMessage}
-              </p>
+              {affordable ? (
+                <TraceFeedback quality={quality} />
+              ) : (
+                "Low ink. Remove a page to recover ink."
+              )}
+            </div>
+            <div className="mt-1 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={clearTrace}
+                disabled={!quality}
+                title="Clear trace"
+                aria-label="Clear trace"
+                className="grid size-11 shrink-0 place-items-center rounded-lg border border-[#91602c]/45 text-[#553b72] hover:bg-[#fffdf7] disabled:opacity-45"
+              >
+                <RotateCcw className="size-4" aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 onClick={bindSpell}
                 disabled={!canBind}
-                className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-arcane)] px-4 py-3 font-semibold text-white shadow-lg transition hover:bg-[#3b336d] disabled:cursor-not-allowed disabled:opacity-35"
+                aria-label="Bind to grimoire"
+                className="flex h-11 flex-1 items-center justify-center gap-2 rounded-lg border border-[#41285b] bg-[#553b72] px-2 text-sm font-semibold text-white transition-colors hover:bg-[#41285b] disabled:cursor-not-allowed disabled:border-[#c7b9ca] disabled:bg-[#e3dbe5] disabled:text-[#61546a]"
               >
-                <BookOpen className="h-4 w-4" aria-hidden="true" />
+                <BookOpen className="hidden size-4 min-[380px]:block" aria-hidden="true" />
                 Bind to grimoire
+                <span className="border-l border-current/30 pl-2 text-xs">{spell.preparationInkCost} ink</span>
               </button>
             </div>
-          </section>
+            <p className="mt-1 text-xs text-[#685c54]">
+              {spell.battleUses} {spell.battleUses === 1 ? "use" : "uses"} per page
+            </p>
+          </div>
+        </section>
 
-          <aside className="rounded-2xl border border-[var(--color-line)] bg-[rgba(250,245,232,0.94)] p-4 shadow-xl xl:sticky xl:top-5 xl:self-start">
-            <div className="flex items-end justify-between gap-3">
-              <div>
-                <p className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--color-gold)]">
-                  Battle loadout
-                </p>
-                <h2 className="mt-1 font-[family-name:var(--font-cinzel)] text-xl font-semibold">
-                  Prepared pages
-                </h2>
-              </div>
-              <p className="font-mono text-sm font-bold text-ink-soft">
-                {prepared.length} pages
-              </p>
+        <aside className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-2 p-3 lg:flex lg:flex-col lg:items-stretch lg:gap-3 lg:p-4 xl:p-5">
+          <div className="flex items-center gap-2 lg:justify-between lg:border-b lg:border-[#91602c]/25 lg:pb-3">
+            <h2 className="flex items-center gap-2 font-display text-xl font-semibold">
+              <BookOpen className="size-5 text-[#91602c]" aria-hidden="true" />
+              <span className="sr-only lg:not-sr-only">Grimoire</span>
+            </h2>
+            <span aria-live="polite" className="text-sm text-[#685c54]">
+              {prepared.length} {prepared.length === 1 ? "page" : "pages"}
+            </span>
+          </div>
+          <div className="hidden lg:block">
+            <div className="mb-2 flex items-center justify-between text-sm font-semibold">
+              <span className="flex items-center gap-1.5 text-[#795127]">
+                <Droplet className="size-4 fill-[#d5af6c]/40" aria-hidden="true" />
+                Preparation ink
+              </span>
+              <span className="tabular-nums">{remaining} <span className="font-normal text-[#685c54]">/ {INK_BUDGET}</span></span>
             </div>
-
-            <div className="mt-4 max-h-[58vh] overflow-y-auto pr-1">
-              <GrimoirePreview
-                prepared={prepared}
-                onRemove={removePrepared}
-              />
+            <div className="h-1.5 overflow-hidden rounded-full bg-[#e4d9c2]">
+              <div className="h-full rounded-full bg-linear-to-r from-[#553b72] to-[#8b6599]" style={{ width: `${remaining}%` }} />
             </div>
-
-            <div className="mt-4 rounded-xl border border-[var(--color-line)] bg-white/45 p-3 text-xs leading-5 text-ink-soft">
-              No cooldowns in battle. Page charges are your only casting limit,
-              so mix reliable low-cost spells with one decisive page.
-            </div>
-
-            <button
-              type="button"
-              disabled={!restored || prepared.length === 0}
-              onClick={startBattle}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#b64f2c] px-5 py-3.5 font-[family-name:var(--font-cinzel)] font-semibold text-white shadow-lg transition hover:bg-[#963d22] disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-              Enter the arena
-            </button>
-          </aside>
-        </div>
+          </div>
+          <div className="col-span-2 min-h-0 overflow-y-auto [scrollbar-width:thin] max-lg:row-start-2 lg:flex-1">
+            <GrimoirePreview
+              prepared={prepared}
+              onRemove={(id) => saveDraft(prepared.filter((page) => page.preparedId !== id))}
+            />
+          </div>
+          {storageError && (
+            <p role="alert" className="col-span-2 text-sm text-[#933d22]">
+              Storage unavailable. You can still play, but changes may be lost on reload.
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={!canEnter}
+            onClick={() => {
+              if (canEnter && saveDraft(prepared)) router.push("/arena");
+            }}
+            className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-lg border border-[#91602c] bg-[#181826] px-4 font-display text-sm font-semibold text-[#faf6ec] hover:bg-[#35263f] disabled:cursor-not-allowed disabled:border-[#bbb1a4] disabled:bg-[#e0d9cc] disabled:text-[#645d56] max-lg:col-start-2 max-lg:row-start-1 lg:text-base"
+          >
+            <Swords className="size-4" aria-hidden="true" />
+            Enter the arena
+          </button>
+        </aside>
       </div>
     </main>
   );

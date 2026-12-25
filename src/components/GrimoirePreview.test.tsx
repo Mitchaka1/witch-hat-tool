@@ -29,4 +29,15 @@ describe("GrimoirePreview", () => {
     screen.getByRole("button", { name: /remove flame shot seal/i }).click();
     expect(onRemove).toHaveBeenCalledWith("page-1");
   });
+
+  it("shows a single charge correctly and removes only the chosen copy", () => {
+    const onRemove = vi.fn();
+    const prepared = ["first", "second"].map((id) =>
+      createPreparedSpell(demoSpells[4], 0.9, { id }),
+    );
+    render(<GrimoirePreview prepared={prepared} onRemove={onRemove} />);
+    expect(screen.getAllByText(/1 use\b/)).toHaveLength(2);
+    screen.getAllByRole("button", { name: "Remove Sand Cage" })[1].click();
+    expect(onRemove).toHaveBeenCalledWith("second");
+  });
 });

@@ -1,63 +1,55 @@
-# Witch Hat Atelier — Sign & Sigil Workshop
+# Spell Forge
 
-A study bench and drawing workshop for the magic of **Witch Hat Atelier**, where
-spells are *drawn, not spoken*. Browse the series' canon symbols, learn how they
-fit together, then ink and identify your own magic seals.
+An interactive study of drawing as a game mechanic. Explore a symbol, sketch it on a canvas, then prepare a limited-ink spellbook and fight a real-time duel. Built with Next.js, React, TypeScript and Canvas 2D.
 
-## Features
+![Spell Forge symbol library](docs/library.webp)
 
-- **The Library** — browse **35 signs** and **25 sigils** scraped from the wiki,
-  with live search (name, effect, or the spells they appear in) and category
-  filters. Each entry shows its effect, lore, confidence and the spells that use it.
-- **The Workshop** (`/draw`) — a canvas for inking magic circles freehand and
-  placing signs/sigils inside them. Rotate, resize and nest components like a witch
-  laying out a seal, with circle detection, copy/paste and geometry analysis.
-- **Reading the hand** — sketch a rough glyph and the workshop matches it against
-  the library (rotation-aware) to name it, or import a photo of a spell and trace
-  its components.
-- **Onboarding tour** — a themed, first-run guided tour explains the whole atelier.
-  It auto-opens once, persists completion in `localStorage`, and can be reopened
-  any time from the floating *spellbook* button or the header **Guide** link.
-  Fully keyboard-navigable (←/→/Esc), focus-trapped, and respects
-  `prefers-reduced-motion`.
+## Try it in a minute
 
-## Tech
+1. **Library** (`/`): Open Fire. Save the symbol or select **Open in Workshop** to practice the mark. Press `/` to search by symbol, effect or spell.
+2. **Workshop** (`/draw`): Draw over the guide. Live matches compare your strokes with the library. End practice to compose your own seals using circles and nested symbols.
+3. **Preparation** (`/prepare`): Pick Flame Shot Seal, trace one complete outer ring, then bind the page. Try adding Watershot and Light Beam before entering. Only the ring is scored here. Removing a page refunds its ink.
+4. **Arena** (`/arena`): Aim at the rival and click to cast. Save a movement or defense page for an incoming attack. When pages run dry, you can finish the duel with basic ink flicks.
 
-- Next.js 16 (App Router, React 19, React Compiler) + TypeScript
-- Tailwind CSS v4 with a parchment/ink/gold + arcane design-token system
-  (`src/app/globals.css`)
-- Display type: Cinzel (`next/font`); UI type: Geist
+![Drawing workshop, with an active tracing guide](docs/workshop.webp)
 
-## Getting started
+![Ink Grimoire Arena in play](docs/arena.webp)
 
-```bash
-npm install
-npm run dev      # http://localhost:3000
+| Action | Desktop | Touch |
+| --- | --- | --- |
+| Move / jump | A / D and W or Space | Arrow buttons |
+| Change page | Q / E or select a page | Tap a page or chevron |
+| Cast | Click on the stage or press F | Tap a target or Cast |
+| Basic ink flick | Right click or hold G | Hold Ink |
+| Pause / resume | P, Escape or pause button | Pause button |
+
+## Engineering notes
+
+- **One library, two ways to draw.** The workshop compares freehand strokes with local vector references. In the arena, the selected recipe sets the effect and ring coverage, closure and shape determine its power. The [recipe map](docs/spell-library-mapping.md) connects the eight spells to their component marks.
+- **Tradeoffs with 100 ink.** Multiple inexpensive pages let players miss a few shots. Stronger pages cost more and usually have fewer uses. Spell casting has no cooldown.
+- **Game loop.** [Combat simulation](src/components/arenaCombat.ts) and [canvas rendering](src/components/arenaArt.ts) are separate. The game freezes when the tab loses focus. Replaying a duel restores charges.
+- **Local state.** Bookmarks and prepared pages live in browser storage. No account or API keys required. With storage blocked, changes are temporary.
+
+## Run locally
+
+Use Node.js 22.12+ and npm. Fonts and artwork are served locally.
+
+```sh
+npm ci
+npm run dev
 ```
 
-```bash
-npm run build    # production build (also type-checks)
-npm run lint     # eslint
+Open [localhost:3000](http://localhost:3000). For production, run `npm run build` followed by `npm start`.
+
+```sh
+npm run lint
+npm run test:coverage
+npx playwright install chromium
+npm run test:e2e
 ```
 
-## Project structure
+The browser tests start a local development server on port 3100 by default. Set `BASE_URL` to test a running build instead. Coverage thresholds apply to the shared libraries and spell data. Browser checks exercise the rendered UI and canvas.
 
-```
-src/
-├── app/
-│   ├── layout.tsx          # fonts, metadata, OnboardingProvider
-│   ├── page.tsx            # Library (SymbolBrowser)
-│   ├── draw/page.tsx       # Workshop (DrawingIdentifier)
-│   └── globals.css         # design tokens, atmosphere, animations
-├── components/
-│   ├── SymbolBrowser.tsx   # the Library
-│   ├── DrawingIdentifier.tsx # the Workshop canvas
-│   └── onboarding/         # the guided tour system
-│       ├── OnboardingProvider.tsx  # state, persistence, launcher
-│       ├── OnboardingOverlay.tsx   # the tour dialog
-│       ├── steps.tsx               # tour copy + art per step
-│       ├── OnboardingArt.tsx       # illustrative scenes
-│       └── MagicCircle.tsx         # the arcane seal / brand mark
-└── data/                   # signs.json, sigils.json
-public/vectors/             # sign & sigil SVGs
-```
+## Credits
+
+Unofficial fan project inspired by Kamome Shirahama's *Witch Hat Atelier*. The local reference collection draws on [Signs Explained](https://witchhatatelier.telepedia.net/wiki/Signs_Explained) and [Sigils Explained](https://witchhatatelier.telepedia.net/wiki/Sigils_Explained) from the community wiki. It contains 35 signs and 25 sigils; Guidance and Calling have text entries only. Interpretations may be incomplete. The [academy illustration](docs/artwork.md) was generated for this project.

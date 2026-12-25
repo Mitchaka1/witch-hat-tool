@@ -3,8 +3,12 @@ import {
   type DemoSpell,
   type SpellElement,
 } from "@/data/demoSpells";
+import { getSpellPower } from "@/lib/spellEffects";
+
+export { qualityMultiplier } from "@/lib/spellEffects";
 
 export const GRIMOIRE_STORAGE_KEY = "ink-grimoire-arena:prepared-spells:v1";
+export const INK_BUDGET = 100;
 
 export type PreparedSpell = {
   preparedId: string;
@@ -27,22 +31,11 @@ type PreparedSpellOptions = {
   now?: number;
 };
 
-function clamp(value: number, minimum = 0, maximum = 1) {
-  return Math.min(maximum, Math.max(minimum, value));
-}
-
-export function qualityMultiplier(quality: number) {
-  return Number((0.65 + clamp(quality) * 0.65).toFixed(3));
-}
-
 export function createPreparedSpell(
   spell: DemoSpell,
   quality: number,
   options: PreparedSpellOptions = {},
 ): PreparedSpell {
-  const preparedQuality = Number(clamp(quality).toFixed(3));
-  const multiplier = qualityMultiplier(preparedQuality);
-
   return {
     preparedId: options.id ?? createPreparedId(),
     spellId: spell.id,
@@ -51,12 +44,10 @@ export function createPreparedSpell(
     effect: spell.effectDescription,
     designImage: spell.designImage,
     preparationInkCost: spell.preparationInkCost,
-    preparedQuality,
     remainingUses: spell.battleUses,
     preparedAt: options.now ?? Date.now(),
     basePower: spell.basePower,
-    qualityMultiplier: multiplier,
-    expectedPower: Number((spell.basePower * multiplier).toFixed(2)),
+    ...getSpellPower(spell, quality),
   };
 }
 
@@ -75,28 +66,58 @@ export function canAffordSpell(
   return spentInk + spell.preparationInkCost <= inkBudget;
 }
 
-export function saveGrimoire(
-  prepared: readonly PreparedSpell[],
-  storage: Storage = window.localStorage,
-) {
-  storage.setItem(GRIMOIRE_STORAGE_KEY, JSON.stringify(prepared));
+// Scope snapshots to the tab or injected store, never to a shared server process.
+const snapshots = new WeakMap<
+  Window | Storage,
+  { raw: string | null; pending: boolean }
+>();
+
+function storageScope(storage?: Storage) {
+  return storage ?? (typeof window !== "undefined" ? window : undefined);
 }
 
-export function loadGrimoire(
-  storage: Storage = window.localStorage,
-): PreparedSpell[] {
-  const rawValue = storage.getItem(GRIMOIRE_STORAGE_KEY);
+export function saveGrimoire(
+  prepared: readonly PreparedSpell[],
+  storage?: Storage,
+) {
+  const scope = storageScope(storage);
+  if (!scope) return false;
 
-  if (!rawValue) return [];
-
+  const raw = JSON.stringify(restorePages(prepared));
   try {
-    const parsed: unknown = JSON.parse(rawValue);
-    return Array.isArray(parsed)
-      ? parsed.filter(isValidPreparedSpell).map((item) => ({ ...item }))
-      : [];
+    (storage ?? window.localStorage).setItem(GRIMOIRE_STORAGE_KEY, raw);
+    snapshots.set(scope, { raw, pending: false });
+    return true;
+  } catch {
+    // A readable but full store still contains the previous grimoire.
+    snapshots.set(scope, { raw, pending: true });
+    return false;
+  }
+}
+
+export function loadGrimoire(storage?: Storage): PreparedSpell[] {
+  const scope = storageScope(storage);
+  if (!scope) return [];
+
+  const snapshot = snapshots.get(scope);
+  let raw = snapshot?.raw;
+  if (!snapshot?.pending) {
+    try {
+      raw = (storage ?? window.localStorage).getItem(GRIMOIRE_STORAGE_KEY);
+      snapshots.set(scope, { raw, pending: false });
+    } catch {
+      // Keep the last snapshot if access was revoked.
+    }
+  }
+
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
   } catch {
     return [];
   }
+  return Array.isArray(parsed) ? restorePages(parsed) : [];
 }
 
 function createPreparedId() {
@@ -107,33 +128,48 @@ function createPreparedId() {
   return `prepared-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function isValidPreparedSpell(value: unknown): value is PreparedSpell {
-  if (!value || typeof value !== "object") return false;
+function restorePages(values: readonly unknown[]): PreparedSpell[] {
+  const pages: PreparedSpell[] = [];
+  const ids = new Set<string>();
+  let spent = 0;
 
-  const candidate = value as Partial<PreparedSpell>;
-  const definition =
-    typeof candidate.spellId === "string"
-      ? demoSpellById.get(candidate.spellId)
-      : undefined;
+  for (const value of values) {
+    if (!value || typeof value !== "object") continue;
+    const { spellId, preparedId, preparedQuality, preparedAt, remainingUses } =
+      value as Partial<PreparedSpell>;
+    if (typeof spellId !== "string") continue;
+    const spell = demoSpellById.get(spellId);
+    if (
+      !spell ||
+      !canAffordSpell(spent, INK_BUDGET, spell) ||
+      typeof preparedId !== "string" ||
+      !preparedId.trim() ||
+      ids.has(preparedId) ||
+      typeof preparedQuality !== "number" ||
+      !Number.isFinite(preparedQuality) ||
+      preparedQuality < 0 ||
+      preparedQuality > 1 ||
+      typeof preparedAt !== "number" ||
+      !Number.isSafeInteger(preparedAt) ||
+      preparedAt < 0 ||
+      typeof remainingUses !== "number" ||
+      !Number.isInteger(remainingUses) ||
+      remainingUses < 0 ||
+      remainingUses > spell.battleUses
+    ) {
+      continue;
+    }
 
-  return Boolean(
-    definition &&
-      typeof candidate.preparedId === "string" &&
-      candidate.name === definition.name &&
-      candidate.element === definition.element &&
-      candidate.effect === definition.effectDescription &&
-      candidate.designImage === definition.designImage &&
-      candidate.preparationInkCost === definition.preparationInkCost &&
-      typeof candidate.preparedQuality === "number" &&
-      candidate.preparedQuality >= 0 &&
-      candidate.preparedQuality <= 1 &&
-      typeof candidate.remainingUses === "number" &&
-      candidate.remainingUses >= 0 &&
-      candidate.remainingUses <= definition.battleUses &&
-      typeof candidate.preparedAt === "number" &&
-      typeof candidate.basePower === "number" &&
-      candidate.basePower === definition.basePower &&
-      typeof candidate.qualityMultiplier === "number" &&
-      typeof candidate.expectedPower === "number",
-  );
+    // Only page state survives migration. The current catalog owns all derived fields.
+    ids.add(preparedId);
+    spent += spell.preparationInkCost;
+    pages.push({
+      ...createPreparedSpell(spell, preparedQuality, {
+        id: preparedId,
+        now: preparedAt,
+      }),
+      remainingUses,
+    });
+  }
+  return pages;
 }

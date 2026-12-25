@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowRight, Sparkles, X } from "lucide-react";
 import { ONBOARDING_STEPS } from "./steps";
 
 type OnboardingOverlayProps = {
-  onClose: (options?: { completed?: boolean }) => void;
+  onClose: () => void;
 };
 
 const FOCUSABLE =
@@ -20,16 +20,11 @@ export default function OnboardingOverlay({ onClose }: OnboardingOverlayProps) {
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === ONBOARDING_STEPS.length - 1;
 
-  const finish = useCallback(() => onClose({ completed: true }), [onClose]);
+  const finish = onClose;
   const goNext = useCallback(() => {
-    setStepIndex((index) => {
-      if (index >= ONBOARDING_STEPS.length - 1) {
-        finish();
-        return index;
-      }
-      return index + 1;
-    });
-  }, [finish]);
+    if (isLast) finish();
+    else setStepIndex(stepIndex + 1);
+  }, [finish, isLast, stepIndex]);
   const goBack = useCallback(() => setStepIndex((index) => Math.max(0, index - 1)), []);
 
   // Lock background scroll, capture focus and restore it on close.
@@ -48,6 +43,7 @@ export default function OnboardingOverlay({ onClose }: OnboardingOverlayProps) {
   // Keyboard: Esc skips, arrows navigate, Tab is trapped inside the dialog.
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      event.stopPropagation();
       if (event.key === "Escape") {
         event.preventDefault();
         finish();
@@ -81,7 +77,7 @@ export default function OnboardingOverlay({ onClose }: OnboardingOverlayProps) {
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
 
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === panelRef.current)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -104,7 +100,7 @@ export default function OnboardingOverlay({ onClose }: OnboardingOverlayProps) {
       {/* Arcane night backdrop. Position is set inline so it wins over
           .paper-grain's `position: relative` and fills the overlay. */}
       <div
-        className="paper-grain"
+        className="paper-grain pointer-events-none"
         style={{
           position: "absolute",
           inset: 0,
@@ -122,7 +118,7 @@ export default function OnboardingOverlay({ onClose }: OnboardingOverlayProps) {
         aria-describedby="onboarding-body"
         tabIndex={-1}
         onKeyDown={handleKeyDown}
-        className="animate-float-up relative grid w-full max-w-4xl overflow-hidden rounded-3xl border border-[var(--color-gold)]/40 bg-[var(--color-parchment-bright)] shadow-2xl outline-none md:grid-cols-2"
+        className="animate-float-up relative grid w-full max-w-4xl max-h-[92dvh] overflow-y-auto rounded-xl border border-[var(--color-gold)]/40 bg-[var(--color-parchment-bright)] shadow-2xl outline-none md:grid-cols-2"
       >
         {/* Art column */}
         <div className="paper-grain relative hidden items-center justify-center overflow-hidden bg-[var(--color-surface-sunken)] p-8 md:flex">
@@ -189,7 +185,7 @@ export default function OnboardingOverlay({ onClose }: OnboardingOverlayProps) {
           </div>
 
           {/* Controls */}
-          <div className="mt-7 flex items-center justify-between gap-4">
+          <div className="mt-7 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-2" role="tablist" aria-label="Guide progress">
               {ONBOARDING_STEPS.map((dotStep, index) => (
                 <button
@@ -225,7 +221,7 @@ export default function OnboardingOverlay({ onClose }: OnboardingOverlayProps) {
                 onClick={goNext}
                 className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--color-arcane)] px-5 text-sm font-semibold text-[var(--color-parchment-bright)] shadow-sm transition hover:bg-[var(--color-arcane-bright)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-arcane-glow)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-parchment-bright)]"
               >
-                {isLast ? "Begin" : "Next"}
+                {isLast ? "Done" : "Next"}
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>

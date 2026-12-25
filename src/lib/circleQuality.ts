@@ -1,7 +1,5 @@
-export type TracePoint = {
-  x: number;
-  y: number;
-};
+export type TracePoint = { x: number; y: number };
+type Ring = TracePoint & { radius: number };
 
 export type CircleQualityResult = {
   score: number;
@@ -11,76 +9,69 @@ export type CircleQualityResult = {
   coverage: number;
 };
 
-const MINIMUM_POINTS = 12;
 const ACCEPTABLE_SCORE = 0.58;
+const empty = { score: 0, acceptable: false, roundness: 0, closure: 0, coverage: 0 };
 
-function clamp(value: number, minimum = 0, maximum = 1) {
-  return Math.min(maximum, Math.max(minimum, value));
+function clamp(value: number) {
+  return Math.min(1, Math.max(0, value));
+}
+
+function boundsRing(points: readonly TracePoint[]): Ring {
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const { x, y } of points) {
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  }
+  return {
+    x: (left + right) / 2,
+    y: (top + bottom) / 2,
+    radius: (right - left + bottom - top) / 4,
+  };
 }
 
 export function scoreCircleQuality(
   points: readonly TracePoint[],
+  guide?: Ring,
 ): CircleQualityResult {
-  if (points.length < MINIMUM_POINTS) {
-    return {
-      score: 0,
-      acceptable: false,
-      roundness: 0,
-      closure: 0,
-      coverage: 0,
-    };
+  if (points.length < 12) return empty;
+  const { x, y, radius } = guide ?? boundsRing(points);
+  if (radius < 8) return empty;
+
+  let length = 0;
+  let error = 0;
+  let sweep = 0;
+  let longest = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const segment = Math.hypot(b.x - a.x, b.y - a.y);
+    longest = Math.max(longest, segment);
+    length += segment;
+    // Weight by distance, not event count: pausing must not improve the score.
+    const midpointRadius = Math.hypot((a.x + b.x) / 2 - x, (a.y + b.y) / 2 - y);
+    error += segment * (midpointRadius / radius - 1) ** 2;
+
+    // Signed travel cancels backtracking, including across the +/- pi boundary.
+    const angle = Math.atan2(b.y - y, b.x - x) - Math.atan2(a.y - y, a.x - x);
+    sweep += Math.atan2(Math.sin(angle), Math.cos(angle));
   }
-
-  const center = points.reduce(
-    (total, point) => ({
-      x: total.x + point.x / points.length,
-      y: total.y + point.y / points.length,
-    }),
-    { x: 0, y: 0 },
-  );
-  const radii = points.map((point) =>
-    Math.hypot(point.x - center.x, point.y - center.y),
-  );
-  const meanRadius =
-    radii.reduce((total, radius) => total + radius, 0) / radii.length;
-
-  if (meanRadius < 8) {
-    return {
-      score: 0,
-      acceptable: false,
-      roundness: 0,
-      closure: 0,
-      coverage: 0,
-    };
-  }
-
-  const radiusVariance =
-    radii.reduce(
-      (total, radius) => total + Math.pow(radius - meanRadius, 2),
-      0,
-    ) / radii.length;
-  const normalizedDeviation = Math.sqrt(radiusVariance) / meanRadius;
-  const roundness = clamp(1 - normalizedDeviation / 0.22);
+  if (!length || !Number.isFinite(error + length + sweep)) return empty;
 
   const first = points[0];
   const last = points[points.length - 1];
-  const endpointDistance = Math.hypot(last.x - first.x, last.y - first.y);
-  const closure = clamp(1 - endpointDistance / (meanRadius * 0.7));
-
-  const occupiedAngleBins = new Set(
-    points.map((point) => {
-      const angle = Math.atan2(point.y - center.y, point.x - center.x);
-      const normalizedAngle = angle < 0 ? angle + Math.PI * 2 : angle;
-      return Math.min(35, Math.floor((normalizedAngle / (Math.PI * 2)) * 36));
-    }),
-  );
-  const coverage = occupiedAngleBins.size / 36;
+  const gap = Math.hypot(last.x - first.x, last.y - first.y);
+  const closure = clamp(1 - gap / (radius * 0.7));
+  const roundness = clamp(1 - Math.sqrt(error / length) / 0.24);
+  const coverage = clamp(Math.abs(sweep) / (Math.PI * 2));
   const score = clamp(roundness * 0.55 + closure * 0.25 + coverage * 0.2);
 
   return {
     score,
     acceptable:
-      score >= ACCEPTABLE_SCORE && closure >= 0.42 && coverage >= 0.72,
+      score >= ACCEPTABLE_SCORE && closure >= 0.42 && coverage >= 0.9 &&
+      roundness >= 0.4 && longest < radius * 0.8 && length < radius * Math.PI * 3,
     roundness,
     closure,
     coverage,

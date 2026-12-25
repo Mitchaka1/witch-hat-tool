@@ -1,11 +1,7 @@
 "use client";
 
-import {
-  PointerEvent as ReactPointerEvent,
-  useCallback,
-  useRef,
-} from "react";
-import SpellSealPreview from "@/components/SpellSealPreview";
+import { useRef, type PointerEvent } from "react";
+import SpellSealPreview, { sealSize, traceRadius } from "@/components/SpellSealPreview";
 import type { DemoSpell } from "@/data/demoSpells";
 import {
   scoreCircleQuality,
@@ -13,113 +9,96 @@ import {
   type TracePoint,
 } from "@/lib/circleQuality";
 
-const CANVAS_SIZE = 520;
+const guide = { x: sealSize / 2, y: sealSize / 2, radius: traceRadius };
+type StrokeEvent = PointerEvent<HTMLCanvasElement>;
 
-type SpellTraceCanvasProps = {
-  spell: DemoSpell;
-  onQualityChange: (result: CircleQualityResult | null) => void;
-};
+function point(event: StrokeEvent) {
+  const bounds = event.currentTarget.getBoundingClientRect();
+  return {
+    x: ((event.clientX - bounds.left) / bounds.width) * sealSize,
+    y: ((event.clientY - bounds.top) / bounds.height) * sealSize,
+  };
+}
+
+function draw(canvas: HTMLCanvasElement, points: readonly TracePoint[]) {
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  context.clearRect(0, 0, sealSize, sealSize);
+  if (!points.length) return;
+
+  context.strokeStyle = "#28173e";
+  context.lineWidth = 9;
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  context.beginPath();
+  context.moveTo(points[0].x, points[0].y);
+
+  // Smooth only the displayed stroke; score the actual movement.
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    context.quadraticCurveTo(a.x, a.y, (a.x + b.x) / 2, (a.y + b.y) / 2);
+  }
+  const last = points[points.length - 1];
+  context.lineTo(last.x, last.y);
+  context.stroke();
+}
 
 export default function SpellTraceCanvas({
   spell,
   onQualityChange,
-}: SpellTraceCanvasProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const pointsRef = useRef<TracePoint[]>([]);
-  const drawingRef = useRef(false);
+}: {
+  spell: DemoSpell;
+  onQualityChange: (result: CircleQualityResult | null) => void;
+}) {
+  const points = useRef<TracePoint[]>([]);
+  const active = useRef<number | null>(null);
 
-  const redraw = useCallback((points: readonly TracePoint[]) => {
-    const canvas = canvasRef.current;
-    const context = canvas?.getContext("2d");
-
-    if (!canvas || !context) return;
-
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    if (points.length < 2) return;
-
-    context.beginPath();
-    context.moveTo(points[0].x, points[0].y);
-    points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
-    context.strokeStyle = "#2b2117";
-    context.lineWidth = 7;
-    context.lineCap = "round";
-    context.lineJoin = "round";
-    context.shadowColor = "rgba(74, 63, 134, 0.28)";
-    context.shadowBlur = 5;
-    context.stroke();
-  }, []);
-
-  const pointFromEvent = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    return {
-      x: ((event.clientX - bounds.left) / bounds.width) * CANVAS_SIZE,
-      y: ((event.clientY - bounds.top) / bounds.height) * CANVAS_SIZE,
-    };
-  };
-
-  const clear = useCallback(() => {
-    pointsRef.current = [];
-    redraw([]);
+  function start(event: StrokeEvent) {
+    if (active.current !== null || event.button !== 0) return;
+    active.current = event.pointerId;
+    points.current = [point(event)];
+    event.currentTarget.setPointerCapture?.(event.pointerId);
     onQualityChange(null);
-  }, [onQualityChange, redraw]);
+    draw(event.currentTarget, points.current);
+  }
 
-  const handlePointerDown = (
-    event: ReactPointerEvent<HTMLCanvasElement>,
-  ) => {
-    pointsRef.current = [pointFromEvent(event)];
-    drawingRef.current = true;
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // Synthetic tests and older browsers may not provide pointer capture.
-    }
+  function append(event: StrokeEvent) {
+    if (active.current !== event.pointerId) return;
+    points.current.push(point(event));
+    draw(event.currentTarget, points.current);
+  }
+
+  function finish(event: StrokeEvent) {
+    if (active.current !== event.pointerId) return;
+    append(event);
+    active.current = null;
+    onQualityChange(scoreCircleQuality(points.current, guide));
+  }
+
+  function cancel(event: StrokeEvent) {
+    if (active.current !== event.pointerId) return;
+    active.current = null;
+    points.current = [];
+    draw(event.currentTarget, []);
     onQualityChange(null);
-    redraw(pointsRef.current);
-  };
-
-  const handlePointerMove = (
-    event: ReactPointerEvent<HTMLCanvasElement>,
-  ) => {
-    if (!drawingRef.current) return;
-
-    pointsRef.current = [...pointsRef.current, pointFromEvent(event)];
-    redraw(pointsRef.current);
-  };
-
-  const finishTrace = () => {
-    if (!drawingRef.current) return;
-    drawingRef.current = false;
-    onQualityChange(scoreCircleQuality(pointsRef.current));
-  };
+  }
 
   return (
-    <div>
-      <div className="relative mx-auto aspect-square w-full max-w-[520px] overflow-hidden rounded-full border-2 border-[var(--color-gold)] bg-[#f8efd9] shadow-[inset_0_0_42px_rgba(89,65,28,0.14),0_18px_55px_rgba(33,26,18,0.16)]">
-        <SpellSealPreview
-          spell={spell}
-          showLabels
-          className="pointer-events-none absolute inset-8 opacity-35"
-        />
-        <canvas
-          ref={canvasRef}
-          width={CANVAS_SIZE}
-          height={CANVAS_SIZE}
-          aria-label={`Trace the outer ring for ${spell.name}`}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishTrace}
-          onPointerCancel={finishTrace}
-          className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
-        />
-        <div className="pointer-events-none absolute inset-[10%] rounded-full border border-dashed border-[rgba(74,63,134,0.2)]" />
-      </div>
-      <button
-        type="button"
-        onClick={clear}
-        className="mx-auto mt-3 block rounded-lg border border-[var(--color-line)] bg-white/70 px-4 py-2 text-sm font-semibold text-ink-soft transition hover:border-[var(--color-gold)] hover:text-ink"
-      >
-        Clear trace
-      </button>
+    <div className="relative mx-auto aspect-square w-full max-w-[clamp(194px,calc(100svh-485px),360px)] shrink-0 select-none lg:max-w-[clamp(324px,calc(100svh-394px),504px)]">
+      <SpellSealPreview spell={spell} tracing className="pointer-events-none absolute inset-0 size-full" />
+      <canvas
+        width={sealSize}
+        height={sealSize}
+        aria-label={`Trace the outer ring for ${spell.name}`}
+        aria-describedby="trace-feedback"
+        onPointerDown={start}
+        onPointerMove={append}
+        onPointerUp={finish}
+        onPointerCancel={cancel}
+        onLostPointerCapture={cancel}
+        className="absolute inset-0 size-full cursor-crosshair touch-none"
+      />
     </div>
   );
 }

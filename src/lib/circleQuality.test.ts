@@ -73,4 +73,43 @@ describe("scoreCircleQuality", () => {
       score: 0,
     });
   });
+
+  const guide = { x: 140, y: 140, radius: 100 };
+
+  it("scores the actual ring, not a circle elsewhere on the page", () => {
+    for (const points of [
+      circlePoints({ radius: 28 }),
+      circlePoints({ radius: 70 }),
+      circlePoints().map(({ x, y }) => ({ x: x + 48, y })),
+    ]) {
+      expect(scoreCircleQuality(points, guide).acceptable).toBe(false);
+    }
+  });
+
+  it("tolerates pauses, sparse samples and either direction", () => {
+    const points = circlePoints({ count: 20 }).reverse();
+    const paused = [...Array(80).fill(points[0]), ...points];
+    const quality = scoreCircleQuality(paused, guide);
+    expect(quality.acceptable).toBe(true);
+    expect(quality.score).toBeGreaterThan(0.95);
+    expect(quality.score).toBeCloseTo(scoreCircleQuality(points, guide).score);
+  });
+
+  it("rejects retracing a partial ring and jumping across the missing arc", () => {
+    const arc = circlePoints({ end: Math.PI * 1.5 });
+    expect(scoreCircleQuality([...arc, ...arc.slice().reverse()], guide).acceptable).toBe(false);
+    expect(scoreCircleQuality([...arc, arc[0]], guide).acceptable).toBe(false);
+  });
+
+  it("fails closed on stationary or invalid samples", () => {
+    for (const points of [
+      Array(20).fill({ x: 240, y: 140 }),
+      [...circlePoints(), { x: NaN, y: 0 }],
+    ]) {
+      expect(scoreCircleQuality(points, guide)).toMatchObject({
+        score: 0,
+        acceptable: false,
+      });
+    }
+  });
 });

@@ -1,18 +1,28 @@
 "use client";
 
 import Image from "next/image";
-import Link from "next/link";
 import {
+  BookOpen,
   ClipboardPaste,
   Copy,
   Eraser,
+  Eye,
+  EyeOff,
+  Feather,
+  Hand,
   Library,
+  MousePointer2,
   PenTool,
   Plus,
+  RefreshCw,
   RotateCcw,
+  ScanLine,
   Search,
+  SlidersHorizontal,
+  Trash2,
   Undo2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -20,16 +30,17 @@ import {
   ChangeEvent,
   MouseEvent as ReactMouseEvent,
   PointerEvent,
-  WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
 } from "react";
 import signsData from "@/data/signs.json";
+import { inkDistance } from "@/lib/inkDistance";
 import sigilsData from "@/data/sigils.json";
-import MagicCircle from "@/components/onboarding/MagicCircle";
+import styles from "./Workshop.module.css";
 
 type SymbolType = "sign" | "sigil";
 
@@ -82,7 +93,7 @@ type Point = {
 
 type Stroke = Point[];
 
-type ToolMode = "select" | "pen" | "eraser";
+type ToolMode = "select" | "pen" | "eraser" | "pan";
 
 type Mark = {
   tool: "pen" | "eraser";
@@ -143,6 +154,16 @@ type CircleComponent = {
 type ImportedInkLayer = {
   id: string;
   dataUrl: string;
+};
+
+type DrawingSnapshot = {
+  symbols: DrawnSymbol[];
+  circles: CircleComponent[];
+  importedInkLayers: ImportedInkLayer[];
+  selectedSymbolIds: Set<string>;
+  selectedCircleIds: Set<string>;
+  activeSymbolId: string | null;
+  selectedCircleId: string | null;
 };
 
 type ImportState = {
@@ -260,7 +281,6 @@ const IMPORT_MATCH_MAX_PIXELS = 5200;
 const IMPORT_COMPONENT_MAX_SIZE = 300;
 const IMPORT_COMPONENT_MAX_PIXELS = 18000;
 const IMPORT_SYMBOL_MATCH_LIMIT = 48;
-const IMPORT_ARRIVAL_ZOOM = 0.72;
 const IMPORT_CIRCLE_RING_TOLERANCE = 9;
 const PEN_CURSOR =
   'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2732%27 height=%2732%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M7 26 20 3l5 2-6 25-5-7z%27 fill=%27%23171717%27/%3E%3Cpath d=%27m20 3 5 2%27 stroke=%27white%27 stroke-width=%271.5%27/%3E%3Cpath d=%27M14 23 8 29%27 stroke=%27%23171717%27 stroke-width=%272%27 stroke-linecap=%27round%27/%3E%3C/svg%3E") 8 28, crosshair';
@@ -418,7 +438,7 @@ function signatureFromCanvas(source: HTMLCanvasElement) {
 
   return {
     signature,
-    distanceMap: distanceMapFromSignature(signature),
+    distanceMap: inkDistance(signature, SIGNATURE_SIZE, MAX_DISTANCE),
     inkPixels,
   };
 }
@@ -575,58 +595,12 @@ function bestRotatedMatchScoreFromVariants(
   };
 }
 
-function distanceMapFromSignature(signature: Uint8Array<ArrayBufferLike>) {
-  const distanceMap = new Uint8Array(SIGNATURE_SIZE * SIGNATURE_SIZE);
-  const inkPoints: Point[] = [];
-
-  for (let y = 0; y < SIGNATURE_SIZE; y += 1) {
-    for (let x = 0; x < SIGNATURE_SIZE; x += 1) {
-      const index = y * SIGNATURE_SIZE + x;
-
-      if (signature[index] === 1) {
-        inkPoints.push({ x, y });
-      }
-    }
-  }
-
-  if (inkPoints.length === 0) {
-    distanceMap.fill(MAX_DISTANCE);
-    return distanceMap;
-  }
-
-  for (let y = 0; y < SIGNATURE_SIZE; y += 1) {
-    for (let x = 0; x < SIGNATURE_SIZE; x += 1) {
-      let nearest = MAX_DISTANCE;
-
-      for (const point of inkPoints) {
-        const distance = Math.hypot(point.x - x, point.y - y);
-
-        if (distance < nearest) {
-          nearest = distance;
-        }
-
-        if (nearest <= 1) {
-          break;
-        }
-      }
-
-      distanceMap[y * SIGNATURE_SIZE + x] = Math.min(MAX_DISTANCE, Math.round(nearest));
-    }
-  }
-
-  return distanceMap;
-}
-
-async function loadReference(reference: SymbolReference): Promise<PreparedReference | null> {
+async function loadReference(reference: SymbolReference, cache: Map<string, HTMLImageElement>): Promise<PreparedReference | null> {
   if (!reference.assetPath) {
     return null;
   }
 
-  const image = new window.Image();
-  image.decoding = "async";
-  image.src = reference.assetPath;
-
-  await image.decode();
+  const image = await cachedImage(reference.assetPath, cache);
 
   const canvas = createCanvas(CANVAS_SIZE);
   const context = canvas.getContext("2d", { willReadFrequently: true });
@@ -1359,7 +1333,7 @@ function splitStrokeByErase(stroke: Stroke, point: Point, radius: number) {
 
   for (const strokePoint of stroke) {
     if (distanceBetween(strokePoint, point) <= radius) {
-      if (currentSegment.length > 1) {
+      if (currentSegment.length) {
         segments.push(currentSegment);
       }
 
@@ -1370,7 +1344,7 @@ function splitStrokeByErase(stroke: Stroke, point: Point, radius: number) {
     currentSegment.push(strokePoint);
   }
 
-  if (currentSegment.length > 1) {
+  if (currentSegment.length) {
     segments.push(currentSegment);
   }
 
@@ -1412,20 +1386,21 @@ function eraseCircleInk(circle: CircleComponent, point: Point, radius: number) {
 }
 
 function scaleSymbol(symbol: DrawnSymbol, center: Point, ratio: number, startScale: number) {
+  const scale = Math.max(0.25, Math.min(3, startScale * ratio));
   if (symbol.replacement) {
-    return {
-      ...symbol,
-      scale: Math.max(0.25, Math.min(3, startScale * ratio)),
-    };
+    return { ...symbol, scale };
   }
 
+  // Drag distances are relative to the start, but these points already moved.
+  const factor = scale / symbol.scale;
   return {
     ...symbol,
+    scale,
     marks: symbol.marks.map((mark) => ({
       ...mark,
       points: mark.points.map((point) => ({
-        x: center.x + (point.x - center.x) * ratio,
-        y: center.y + (point.y - center.y) * ratio,
+        x: center.x + (point.x - center.x) * factor,
+        y: center.y + (point.y - center.y) * factor,
       })),
     })),
   };
@@ -1624,10 +1599,29 @@ function canvasPointFromClient(
   };
 }
 
-export default function DrawingIdentifier() {
+const tools = [
+  { id: "pen", name: "Pen", icon: PenTool, key: "P" },
+  { id: "select", name: "Select", icon: MousePointer2, key: "V" },
+  { id: "eraser", name: "Eraser", icon: Eraser, key: "E" },
+] as const;
+
+const panels = [
+  { id: "matches", label: "Matches", icon: ScanLine },
+  { id: "symbols", label: "Symbols", icon: Library },
+  { id: "inspect", label: "Inspect", icon: SlidersHorizontal },
+] as const;
+
+function practiceKey(reference: SymbolReference) {
+  return `${reference.type}-${reference.id}`;
+}
+
+export default function DrawingIdentifier({ initialPractice }: { initialPractice?: string }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasViewportRef = useRef<HTMLDivElement | null>(null);
   const drawingRef = useRef(false);
+  const pointerRef = useRef<number | null>(null);
+  const panRef = useRef<Point | null>(null);
+  const movedRef = useRef(false);
   const activeStrokeRef = useRef<Stroke>([]);
   const interactionRef = useRef<InteractionState | null>(null);
   const activeSymbolIdRef = useRef<string | null>(null);
@@ -1648,17 +1642,24 @@ export default function DrawingIdentifier() {
   const [selectedSymbolIds, setSelectedSymbolIds] = useState<Set<string>>(new Set());
   const [selectedCircleIds, setSelectedCircleIds] = useState<Set<string>>(new Set());
   const [activeType, setActiveType] = useState<"all" | SymbolType>("all");
-  const [toolMode, setToolMode] = useState<ToolMode>("select");
-  const [status, setStatus] = useState("Preparing symbol database...");
+  const [toolMode, setToolMode] = useState<ToolMode>("pen");
+  const [status, setStatus] = useState("");
+  const [history, setHistory] = useState<DrawingSnapshot[]>([]);
+  const [practice, setPractice] = useState(initialPractice);
+  const [guideVisible, setGuideVisible] = useState(true);
   const [isReady, setIsReady] = useState(false);
-  const [matches, setMatches] = useState<MatchResult[]>([]);
+  const [matchSet, setMatchSet] = useState<{ id: string; items: MatchResult[] } | null>(null);
+  const setMatches = useCallback((items: MatchResult[]) => {
+    setMatchSet(activeSymbolId && items.length ? { id: activeSymbolId, items } : null);
+  }, [activeSymbolId]);
   const [preparedSymbols, setPreparedSymbols] = useState<PreparedReference[]>([]);
   const [clipboard, setClipboard] = useState<ClipboardPayload | null>(null);
   const [glowingCircleIds, setGlowingCircleIds] = useState<Set<string>>(new Set());
   const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
   const [importState, setImportState] = useState<ImportState | null>(null);
-  const [showSymbolShelf, setShowSymbolShelf] = useState(false);
-  const [showChangeSymbolPicker, setShowChangeSymbolPicker] = useState(false);
+  const [panel, setPanel] = useState<(typeof panels)[number]["id"]>("matches");
+  const [replacing, setReplacing] = useState(false);
+  const [query, setQuery] = useState("");
   const [zoom, setZoom] = useState(1);
 
   useEffect(() => {
@@ -1698,18 +1699,18 @@ export default function DrawingIdentifier() {
     [spellSnapshot],
   );
 
-  const filteredMatches = useMemo(
-    () =>
-      matches.filter((match) => activeType === "all" || match.type === activeType),
-    [activeType, matches],
+  const filteredMatches = activeSymbol && matchSet?.id === activeSymbol.id
+    ? matchSet.items.filter((match) => activeType === "all" || match.type === activeType)
+    : [];
+  const shelfSymbols = preparedSymbols.filter(
+    (reference) => (activeType === "all" || reference.type === activeType) &&
+      `${reference.name} ${categoryLabel(reference.category)}`.toLowerCase().includes(query.trim().toLowerCase()),
   );
-  const shelfSymbols = useMemo(
-    () =>
-      preparedSymbols.filter(
-        (reference) => activeType === "all" || reference.type === activeType,
-      ),
-    [activeType, preparedSymbols],
+  // A deep-linked guide can be drawn while the recognition index is still loading.
+  const guide = (isReady ? preparedSymbols : references).find(
+    (reference) => reference.assetPath && practiceKey(reference) === practice,
   );
+  const hasInk = Boolean(symbols.length || circles.length || importedInkLayers.length);
   const selectedCount = selectedSymbolIds.size + selectedCircleIds.size;
   const hasSelection = selectedCount > 0;
 
@@ -1744,37 +1745,30 @@ export default function DrawingIdentifier() {
         .slice(0, 6);
 
       setMatches(nextMatches);
-      setStatus(
-        nextMatches[0]?.score >= MATCH_THRESHOLD
-          ? mode === "live"
-            ? "Live suggestions updating for the active symbol."
-            : "Closest matches found for the active symbol."
-          : "No confident match yet. Try drawing that symbol larger and centered.",
-      );
+      if (mode === "manual") setStatus("Matches refreshed.");
     },
-    [activeSymbol, activeType],
+    [activeSymbol, activeType, setMatches],
   );
 
   useEffect(() => {
     let cancelled = false;
 
     async function prepareReferences() {
-      const loaded = await Promise.all(references.map(loadReference));
+      await waitForPaint();
+      if (cancelled) return;
+      const loaded = await Promise.all(references.map((reference) =>
+        loadReference(reference, imageCacheRef.current).catch(() => null),
+      ));
       const prepared = loaded.filter((item): item is PreparedReference => Boolean(item));
 
       if (!cancelled) {
         preparedRef.current = prepared;
         setPreparedSymbols(prepared);
-        setStatus(`Ready to compare against ${prepared.length} drawable symbols.`);
         setIsReady(true);
       }
     }
 
-    prepareReferences().catch(() => {
-      if (!cancelled) {
-        setStatus("Could not prepare the symbol database.");
-      }
-    });
+    void prepareReferences();
 
     return () => {
       cancelled = true;
@@ -1788,15 +1782,17 @@ export default function DrawingIdentifier() {
       symbols,
       circles,
       importedInkLayers,
-      selectedSymbolId: activeSymbolId,
-      selectedCircleId,
-      selectedSymbolIds,
-      selectedCircleIds,
+      selectedSymbolId: toolMode === "select" ? activeSymbolId : null,
+      selectedCircleId: toolMode === "select" ? selectedCircleId : null,
+      selectedSymbolIds: toolMode === "select" ? selectedSymbolIds : new Set(),
+      selectedCircleIds: toolMode === "select" ? selectedCircleIds : new Set(),
       selectionBox,
       glowingCircleIds,
       canvas: canvasRef.current,
       imageCache: imageCacheRef.current,
       isCancelled: () => cancelled,
+    }).catch(() => {
+      if (!cancelled) setStatus("An image could not be drawn. Undo to restore the canvas.");
     });
 
     return () => {
@@ -1812,6 +1808,7 @@ export default function DrawingIdentifier() {
     selectedSymbolIds,
     selectionBox,
     symbols,
+    toolMode,
   ]);
 
   useEffect(() => {
@@ -1823,31 +1820,46 @@ export default function DrawingIdentifier() {
   }, []);
 
   useEffect(() => {
-    if (!isReady) {
+    if (!isReady || !activeSymbol || importState) {
       return;
     }
 
     const timeoutId = window.setTimeout(() => {
-      if (!activeSymbol) {
-        setMatches([]);
-        setStatus(`Ready to compare against ${preparedRef.current.length} drawable symbols.`);
-        return;
-      }
-
       updateMatches("live");
     }, LIVE_MATCH_DELAY);
 
     return () => {
       window.clearTimeout(timeoutId);
     };
-  }, [activeSymbol, isReady, updateMatches]);
+  }, [activeSymbol, isReady, importState, updateMatches]);
+
+  function rememberDrawing() {
+    const snapshot = {
+      symbols, circles, importedInkLayers, selectedSymbolIds, selectedCircleIds,
+      activeSymbolId, selectedCircleId,
+    };
+    setHistory((previous) => [...previous.slice(-39), snapshot]);
+  }
+
+  function chooseTool(next: ToolMode) {
+    setToolMode(next);
+    setReplacing(false);
+    setPanel(next === "select" ? "inspect" : "matches");
+    setStatus("");
+  }
+
+  function practiceMark(reference?: PreparedReference) {
+    setPractice(reference && practiceKey(reference));
+    setGuideVisible(true);
+    setActiveType("all");
+    startNewSymbol();
+    setStatus("");
+    canvasViewportRef.current?.scrollIntoView?.({ block: "nearest" });
+  }
 
   function startNewSymbol() {
-    setActiveSymbolId(null);
-    setSelectedCircleId(null);
-    setSelectedSymbolIds(new Set());
-    setSelectedCircleIds(new Set());
-    setToolMode("pen");
+    setSingleSelection(null);
+    chooseTool("pen");
     setMatches([]);
     setStatus("Start drawing the next symbol.");
   }
@@ -1905,8 +1917,7 @@ export default function DrawingIdentifier() {
     const hit = hitTestComponents(point, symbols, circles);
 
     setSingleSelection(hit);
-    setToolMode("select");
-    setMatches([]);
+    chooseTool("select");
     setStatus(hit ? "Selected component." : "No component selected.");
   }
 
@@ -1936,6 +1947,7 @@ export default function DrawingIdentifier() {
   }
 
   function startDrawing(event: PointerEvent<HTMLCanvasElement>) {
+    if (importState || drawingRef.current || event.isPrimary === false || event.button === 1) return;
     const point = canvasPoint(event, canvasRef.current);
 
     if (!point) {
@@ -1959,9 +1971,17 @@ export default function DrawingIdentifier() {
     if (typeof event.currentTarget.setPointerCapture === "function") {
       event.currentTarget.setPointerCapture(event.pointerId);
     }
+    pointerRef.current = event.pointerId;
+    movedRef.current = false;
     drawingRef.current = true;
 
+    if (toolMode === "pan") {
+      panRef.current = { x: event.clientX, y: event.clientY };
+      return;
+    }
+    setReplacing(false);
     if (toolMode === "select") {
+      setPanel("inspect");
       const hit = hitTestComponents(point, symbols, circles);
       const isAdditive = event.ctrlKey || event.metaKey || event.shiftKey;
 
@@ -2038,8 +2058,15 @@ export default function DrawingIdentifier() {
 
       if (hit) {
         setSingleSelection(hit);
-        setToolMode("select");
-        setMatches([]);
+        if (hit.type === "symbol") {
+          interactionRef.current = { mode: "move-symbol", id: hit.id, lastPoint: point };
+        } else {
+          const group = circleGroupIds(hit.id, circles);
+          interactionRef.current = {
+            mode: "move-circle", id: hit.id, lastPoint: point,
+            circleIds: [...group], symbolIds: symbolIdsInCircleGroup(group, symbols, circles),
+          };
+        }
         setStatus("Selected component.");
         return;
       }
@@ -2059,6 +2086,8 @@ export default function DrawingIdentifier() {
       return;
     }
 
+    rememberDrawing();
+    setPanel("matches");
     if (toolMode === "eraser") {
       activeStrokeRef.current = [];
       eraseAtPoint(point);
@@ -2066,35 +2095,15 @@ export default function DrawingIdentifier() {
     }
 
     activeStrokeRef.current = [point];
-
-    setSymbols((current) => {
-      const currentActiveId = activeSymbolIdRef.current;
-      const active = current.find((symbol) => symbol.id === currentActiveId);
-      const mark = { tool: "pen" as const, points: [point] };
-
-      if (!active || active.replacement) {
-        const nextSymbol = defaultSymbol(symbolId(), mark);
-
-        activeSymbolIdRef.current = nextSymbol.id;
-        selectedCircleIdRef.current = null;
-        selectedSymbolIdsRef.current = new Set([nextSymbol.id]);
-        selectedCircleIdsRef.current = new Set();
-        setActiveSymbolId(nextSymbol.id);
-        setSelectedCircleId(null);
-        setSelectedSymbolIds(new Set([nextSymbol.id]));
-        setSelectedCircleIds(new Set());
-        return [...current, nextSymbol];
-      }
-
-      return current.map((symbol) =>
-        symbol.id === currentActiveId
-          ? {
-              ...symbol,
-              marks: [...symbol.marks, mark],
-            }
-          : symbol,
-      );
-    });
+    setStatus("");
+    const mark: Mark = { tool: "pen", points: [point] };
+    if (!activeSymbol) {
+      const next = defaultSymbol(symbolId(), mark);
+      setSingleSelection({ type: "symbol", id: next.id });
+      setSymbols((current) => [...current, next]);
+    } else {
+      updateSelectedSymbol((symbol) => ({ ...symbol, marks: [...symbol.marks, mark] }));
+    }
   }
 
   function selectFromCanvasClientPoint(clientX: number, clientY: number) {
@@ -2128,14 +2137,18 @@ export default function DrawingIdentifier() {
     selectFromCanvasClientPoint(event.clientX, event.clientY);
   }
 
-  function handleCanvasWheel(event: ReactWheelEvent<HTMLDivElement>) {
-    if (!event.ctrlKey && !event.metaKey) {
-      return;
-    }
-
+  const zoomWithWheel = useEffectEvent((event: WheelEvent) => {
+    if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     changeZoom(zoom + (event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP));
-  }
+  });
+
+  useEffect(() => {
+    const viewport = canvasViewportRef.current;
+    const handleWheel = (event: WheelEvent) => zoomWithWheel(event);
+    viewport?.addEventListener("wheel", handleWheel, { passive: false });
+    return () => viewport?.removeEventListener("wheel", handleWheel);
+  }, []);
 
   function expandedMoveSelectionIds() {
     const circleIds = new Set(selectedCircleIdsRef.current);
@@ -2289,7 +2302,15 @@ export default function DrawingIdentifier() {
   }
 
   function continueDrawing(event: PointerEvent<HTMLCanvasElement>) {
-    if (!drawingRef.current) {
+    if (!drawingRef.current || event.pointerId !== pointerRef.current) {
+      return;
+    }
+
+    const viewport = canvasViewportRef.current;
+    if (panRef.current && viewport) {
+      viewport.scrollLeft += panRef.current.x - event.clientX;
+      viewport.scrollTop += panRef.current.y - event.clientY;
+      panRef.current = { x: event.clientX, y: event.clientY };
       return;
     }
 
@@ -2300,6 +2321,10 @@ export default function DrawingIdentifier() {
     }
 
     if (interactionRef.current) {
+      if (!movedRef.current && interactionRef.current.mode !== "box-select") {
+        rememberDrawing();
+        movedRef.current = true;
+      }
       updateInteraction(point);
       return;
     }
@@ -2403,17 +2428,16 @@ export default function DrawingIdentifier() {
     setSelectedSymbolIds(new Set());
     setSelectedCircleIds(new Set([nextCircle.id]));
     setMatches([]);
-    setStatus(
-      `Closed boundary stored as a spell. Boundary quality ${Math.round(
-        nextCircle.perfection * 100,
-      )}%; contents inside it are now nested in the JSON.`,
-    );
+    setStatus(`Spell circle sealed · ${Math.round(nextCircle.perfection * 100)}% quality. Draw inside to add a mark.`);
 
     return true;
   }
 
   function stopDrawing(event: PointerEvent<HTMLCanvasElement>) {
+    if (!drawingRef.current || event.pointerId !== pointerRef.current) return;
     drawingRef.current = false;
+    pointerRef.current = null;
+    panRef.current = null;
 
     if (interactionRef.current) {
       const interaction = interactionRef.current;
@@ -2460,7 +2484,7 @@ export default function DrawingIdentifier() {
       interactionRef.current = null;
     }
 
-    if (toolMode === "pen") {
+    if (toolMode === "pen" && !guide && event.type === "pointerup") {
       storeClosedSpellBoundary();
     }
 
@@ -2485,12 +2509,14 @@ export default function DrawingIdentifier() {
       return;
     }
 
+    rememberDrawing();
     setSymbols((current) =>
       current.map((symbol) =>
         symbol.id === activeSymbol.id
           ? {
               ...symbol,
               marks: [],
+              scale: 1,
               rotation: match.detectedRotation,
               parentCircleId: findContainingCircle(
                 {
@@ -2512,10 +2538,12 @@ export default function DrawingIdentifier() {
     setSelectedSymbolIds(new Set([activeSymbol.id]));
     setSelectedCircleIds(new Set());
     setMatches([]);
-    setStatus(`Changed active symbol to ${match.name}. Draw again to add another symbol.`);
+    setPractice(undefined);
+    setStatus(`Snapped to ${match.name}. Use Select to move it.`);
   }
 
   function insertPreparedSymbol(reference: PreparedReference) {
+    rememberDrawing();
     const size = 74;
     const stagger = (insertCountRef.current % 7) * 14;
     const center = selectedCircle?.center ?? {
@@ -2559,7 +2587,8 @@ export default function DrawingIdentifier() {
     setSelectedCircleId(null);
     setSelectedSymbolIds(new Set([nextSymbol.id]));
     setSelectedCircleIds(new Set());
-    setToolMode("select");
+    chooseTool("select");
+    canvasViewportRef.current?.scrollIntoView?.({ block: "nearest" });
     setMatches([]);
     setStatus(`Placed ${reference.name} on the canvas.`);
   }
@@ -2591,7 +2620,7 @@ export default function DrawingIdentifier() {
     const context = importCanvas.getContext("2d", { willReadFrequently: true });
 
     if (!context) {
-      return;
+      throw new Error("Canvas not available");
     }
 
     context.fillStyle = "#ffffff";
@@ -2616,7 +2645,6 @@ export default function DrawingIdentifier() {
       detail: "Vectorizing black ink...",
       progress: 0.26,
     });
-    const importedLayerDataUrl = thresholdLayerDataUrl(imageData);
     const outerCircle = outerCircleFromImportedInk(imageData);
     const ignoredCircleStrokes = outerCircle ? [outerCircle] : [];
     const visited = new Uint8Array(CANVAS_SIZE * CANVAS_SIZE);
@@ -2635,9 +2663,13 @@ export default function DrawingIdentifier() {
         return false;
       }
 
-      return !ignoredCircleStrokes.some((circle) =>
+      if (ignoredCircleStrokes.some((circle) =>
         pointIsOnImportedCircleStroke({ x: px, y: py }, circle),
-      );
+      )) {
+        imageData.data[index + 3] = 0;
+        return false;
+      }
+      return true;
     };
     const components: Point[][] = [];
 
@@ -2720,25 +2752,25 @@ export default function DrawingIdentifier() {
         });
       }
 
-      const xs = points.map((point) => point.x);
-      const ys = points.map((point) => point.y);
-      const rect = rectFromBounds(
-        Math.min(...xs),
-        Math.min(...ys),
-        Math.max(...xs),
-        Math.max(...ys),
-      );
+      // A dense image can have more pixels than a spread call can handle.
+      const bounds = marksBounds([{ tool: "pen", points }]);
+      if (!bounds) continue;
+      const rect = rectFromBounds(bounds.minX, bounds.minY, bounds.maxX, bounds.maxY);
       const circle = circleFromImportedComponent(points, rect);
 
+      if (!circle && !shouldCreateImportedComponent(points, rect)) {
+        skippedStructuralComponents += 1;
+        continue;
+      }
+      // Keep only non-editable ink on the backing layer. Otherwise moving or
+      // deleting a traced component reveals a duplicate in its old position.
+      for (const point of points) {
+        imageData.data[(point.y * CANVAS_SIZE + point.x) * 4 + 3] = 0;
+      }
       if (circle) {
         if (!importedCircles.some((importedCircle) => circlesAreSimilar(importedCircle, circle))) {
           importedCircles.push(circle);
         }
-        continue;
-      }
-
-      if (!shouldCreateImportedComponent(points, rect)) {
-        skippedStructuralComponents += 1;
         continue;
       }
 
@@ -2801,6 +2833,13 @@ export default function DrawingIdentifier() {
       progress: 0.94,
     });
 
+    const importedLayerDataUrl = thresholdLayerDataUrl(imageData);
+    if (!importedLayerDataUrl && !nextSymbols.length && !importedCircles.length) {
+      setStatus("No dark ink found. Try a higher contrast image.");
+      setImportState(null);
+      return;
+    }
+    rememberDrawing();
     setCircles(nextCircles);
     if (importedLayerDataUrl) {
       setImportedInkLayers((current) => [
@@ -2823,22 +2862,12 @@ export default function DrawingIdentifier() {
     );
     selectedCircleIdsRef.current =
       nextSymbols.length === 0 && nextCircles[0] ? new Set([nextCircles[0].id]) : new Set();
-    setToolMode("select");
+    chooseTool("select");
+    setPractice(undefined);
     setMatches([]);
-    setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, IMPORT_ARRIVAL_ZOOM)));
-    centerCanvasViewport();
+    changeZoom(1);
     setImportState(null);
-    setStatus(
-      `Imported ${importedCircles.length} possible spell circle${
-        importedCircles.length === 1 ? "" : "s"
-      } and ${nextSymbols.length} symbol component${
-        nextSymbols.length === 1 ? "" : "s"
-      }. Matched ${attemptedMatches} likely symbol-sized component${
-        attemptedMatches === 1 ? "" : "s"
-      }; ${skippedStructuralComponents} oversized structural component${
-        skippedStructuralComponents === 1 ? " was" : "s were"
-      } preserved only as imported ink.`,
-    );
+    setStatus(`Imported: ${importedCircles.length} circles, ${nextSymbols.length} symbols, ${skippedStructuralComponents} ink shapes.`);
   }
 
   function handleImportImageChange(event: ChangeEvent<HTMLInputElement>) {
@@ -2848,6 +2877,11 @@ export default function DrawingIdentifier() {
       return;
     }
 
+    if (file.type && !file.type.startsWith("image/")) {
+      setStatus("Choose an image file to import.");
+      event.target.value = "";
+      return;
+    }
     importSpellImage(file).catch(() => {
       setImportState(null);
       setStatus("Could not import that image.");
@@ -2926,11 +2960,13 @@ export default function DrawingIdentifier() {
     }
   }
 
-  function copyGrammarText() {
-    navigator.clipboard
-      .writeText(spellGrammarText)
-      .then(() => setStatus("Copied spell grammar text."))
-      .catch(() => setStatus("Could not copy spell grammar text."));
+  async function copyGrammarText() {
+    try {
+      await navigator.clipboard.writeText(spellGrammarText);
+      setStatus("Copied spell grammar.");
+    } catch {
+      setStatus("Clipboard unavailable. Select the text to copy it.");
+    }
   }
 
   function pasteClipboard() {
@@ -2938,6 +2974,7 @@ export default function DrawingIdentifier() {
       return;
     }
 
+    rememberDrawing();
     const offset = pasteOffsetFor(clipboard, pasteCountRef.current);
     pasteCountRef.current += 1;
 
@@ -2958,7 +2995,7 @@ export default function DrawingIdentifier() {
       setSelectedCircleId(null);
       setSelectedSymbolIds(new Set([nextSymbol.id]));
       setSelectedCircleIds(new Set());
-      setToolMode("select");
+      chooseTool("select");
       setMatches([]);
       setStatus("Pasted symbol copy.");
       return;
@@ -3007,7 +3044,7 @@ export default function DrawingIdentifier() {
       setSelectedCircleId(nextCircleId);
       setSelectedSymbolIds(nextSymbolIds);
       setSelectedCircleIds(nextCircleIds);
-      setToolMode("select");
+      chooseTool("select");
       setMatches([]);
       setStatus(`Pasted ${pastedSymbols.length + pastedCircles.length} selected components.`);
       return;
@@ -3052,7 +3089,7 @@ export default function DrawingIdentifier() {
     setSelectedCircleId(nextRootId);
     setSelectedSymbolIds(new Set());
     setSelectedCircleIds(nextRootId ? new Set([nextRootId]) : new Set());
-    setToolMode("select");
+    chooseTool("select");
     setMatches([]);
     setStatus(
       `Pasted spell boundary with ${pastedSymbols.length + pastedCircles.length - 1} nested component${
@@ -3062,6 +3099,8 @@ export default function DrawingIdentifier() {
   }
 
   function deleteSelection() {
+    if (!hasSelection) return;
+    rememberDrawing();
     if (selectedCount > 1) {
       const selectedCircleGroupIds = new Set<string>();
 
@@ -3142,19 +3181,20 @@ export default function DrawingIdentifier() {
         target instanceof HTMLSelectElement ||
         (target instanceof HTMLElement && target.isContentEditable);
 
-      if (isEditable) {
+      if (isEditable || event.defaultPrevented || importState || drawingRef.current ||
+        document.querySelector('[role="dialog"][aria-modal="true"]')) {
         return;
       }
 
       const key = event.key.toLowerCase();
       const hasModifier = event.ctrlKey || event.metaKey;
 
-      if (hasModifier && key === "c") {
+      if (hasModifier && key === "c" && hasSelection && !window.getSelection()?.toString()) {
         event.preventDefault();
         copySelection();
       }
 
-      if (hasModifier && key === "v") {
+      if (hasModifier && key === "v" && clipboard) {
         event.preventDefault();
         pasteClipboard();
       }
@@ -3200,20 +3240,17 @@ export default function DrawingIdentifier() {
 
       if (!hasModifier && key === "v") {
         event.preventDefault();
-        setToolMode("select");
-        setStatus("Select tool active.");
+        chooseTool("select");
       }
 
       if (!hasModifier && key === "p") {
         event.preventDefault();
-        setToolMode("pen");
-        setStatus("Pen tool active.");
+        chooseTool("pen");
       }
 
       if (!hasModifier && key === "e") {
         event.preventDefault();
-        setToolMode("eraser");
-        setStatus("Eraser tool active.");
+        chooseTool("eraser");
       }
 
       if (!hasModifier && key === "n") {
@@ -3230,6 +3267,7 @@ export default function DrawingIdentifier() {
   });
 
   function clearDrawing() {
+    rememberDrawing();
     setSymbols([]);
     setCircles([]);
     setImportedInkLayers([]);
@@ -3242,11 +3280,9 @@ export default function DrawingIdentifier() {
     selectedSymbolIdsRef.current = new Set();
     selectedCircleIdsRef.current = new Set();
     setMatches([]);
-    setStatus(
-      isReady
-        ? `Ready to compare against ${preparedRef.current.length} drawable symbols.`
-        : "Preparing symbol database...",
-    );
+    insertCountRef.current = 0;
+    chooseTool("pen");
+    changeZoom(1);
   }
 
   function updateSelectedSymbol(
@@ -3268,6 +3304,7 @@ export default function DrawingIdentifier() {
       return;
     }
 
+    rememberDrawing();
     setSymbols((current) =>
       current.map((symbol) => {
         if (symbol.id !== activeSymbolId) {
@@ -3293,6 +3330,7 @@ export default function DrawingIdentifier() {
         return {
           ...symbol,
           marks: [],
+          scale: symbol.replacement ? symbol.scale : 1,
           parentCircleId: findContainingCircle(
             {
               x: rect.x + rect.size / 2,
@@ -3316,7 +3354,7 @@ export default function DrawingIdentifier() {
       }),
     );
     setMatches([]);
-    setShowChangeSymbolPicker(false);
+    chooseTool("select");
     setStatus(`Changed selected symbol to ${reference.name}.`);
   }
 
@@ -3337,29 +3375,25 @@ export default function DrawingIdentifier() {
   }
 
   function undoStroke() {
-    if (!activeSymbolId) {
-      return;
-    }
-
-    setSymbols((current) =>
-      current
-        .map((symbol) => {
-          if (symbol.id !== activeSymbolId) {
-            return symbol;
-          }
-
-          if (symbol.replacement) {
-            return { ...symbol, replacement: undefined };
-          }
-
-          return { ...symbol, marks: symbol.marks.slice(0, -1) };
-        })
-        .filter((symbol) => symbol.marks.length > 0 || symbol.replacement),
-    );
+    const snapshot = history.at(-1);
+    if (!snapshot) return;
+    setHistory((previous) => previous.slice(0, -1));
+    setSymbols(snapshot.symbols);
+    setCircles(snapshot.circles);
+    setImportedInkLayers(snapshot.importedInkLayers);
+    setActiveSymbolId(snapshot.activeSymbolId);
+    setSelectedCircleId(snapshot.selectedCircleId);
+    setSelectedSymbolIds(snapshot.selectedSymbolIds);
+    setSelectedCircleIds(snapshot.selectedCircleIds);
+    setMatches([]);
+    setReplacing(false);
+    setStatus("Last edit undone.");
   }
 
   function changeZoom(nextZoom: number) {
-    setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoom)));
+    setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(nextZoom * 10) / 10)));
+    if (nextZoom <= 1) setToolMode((tool) => tool === "pan" ? "pen" : tool);
+    centerCanvasViewport();
   }
 
   function centerCanvasViewport() {
@@ -3370,11 +3404,8 @@ export default function DrawingIdentifier() {
         return;
       }
 
-      viewport.scrollTo({
-        left: Math.max(0, (viewport.scrollWidth - viewport.clientWidth) / 2),
-        top: Math.max(0, (viewport.scrollHeight - viewport.clientHeight) / 2),
-        behavior: "smooth",
-      });
+      viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
+      viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) / 2;
     });
   }
 
@@ -3400,148 +3431,95 @@ export default function DrawingIdentifier() {
     selectedCircleParent,
   );
 
+  const help = {
+    pen: guide ? "Trace the guide. Circles stay part of the mark." : "Draw a closed circle to seal a spell.",
+    select: "Drag to move, or use the handles to resize and rotate.",
+    eraser: "Drag over ink to erase it. Tap a circle to remove its boundary.",
+    pan: "Drag to pan. Choose Pen to resume drawing.",
+  };
+  const swapping = replacing && selectedSymbol;
+  const starters = ["sigil-fire", "sigil-water", "sigil-wind", "sign-column"]
+    .map((key) => preparedSymbols.find((reference) => practiceKey(reference) === key))
+    .filter((item): item is PreparedReference => Boolean(item));
+  const filters = (
+    <div className={styles.filters} role="group" aria-label="Symbol type">
+      {(["all", "sign", "sigil"] as const).map((type) => (
+        <button
+          key={type}
+          type="button"
+          aria-pressed={activeType === type}
+          onClick={() => {
+            if (type === activeType) return;
+            setActiveType(type);
+            setMatches([]);
+          }}
+        >
+          {type === "all" ? "All symbols" : type === "sign" ? "Signs" : "Sigils"}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
-    <div className="page-atmosphere min-h-screen text-ink">
-      <main className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
-        <header className="flex flex-col gap-5 border-b border-[var(--color-line)] pb-6 lg:flex-row lg:items-end lg:justify-between">
-          <div className="flex items-center gap-4">
-            <MagicCircle className="h-14 w-14 shrink-0 text-[var(--color-arcane)]" />
-            <div className="space-y-1.5">
-              <p className="text-xs font-bold uppercase tracking-[0.18em] text-[var(--color-gold)]">
-                The Workshop
-              </p>
-              <h1 className="font-[family-name:var(--font-cinzel)] text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-                Draw &amp; Identify
-              </h1>
+    <main className={`page-atmosphere ${styles.workshop}`}>
+      <h1 className="sr-only">Draw &amp; Identify</h1>
+      <div className={styles.bench} aria-busy={Boolean(importState)}>
+        <section className={styles.board} aria-label="Drawing tools and canvas">
+          <fieldset className={styles.toolbar} disabled={Boolean(importState)}>
+            <legend className="sr-only">Drawing tools</legend>
+            <div className={styles.tools}>
+              {tools.map(({ id, icon: Icon, name, key }) => (
+                <button
+                  type="button"
+                  key={id}
+                  title={`${name} (${key})`}
+                  aria-keyshortcuts={key}
+                  aria-pressed={toolMode === id}
+                  onClick={() => chooseTool(id)}
+                >
+                  <Icon />{name}
+                </button>
+              ))}
             </div>
-          </div>
+            <button type="button" className={styles.newMark} onClick={startNewSymbol}
+              aria-label="New symbol" title="New symbol (N)" aria-keyshortcuts="N">
+              <Plus /> <span>New<span className={styles.long}> symbol</span></span>
+            </button>
+            <div className={styles.actions}>
+              <button type="button" disabled={!history.length} onClick={undoStroke}
+                title="Undo (Ctrl / Cmd + Z)" aria-label="Undo"><Undo2 /></button>
+              <button type="button" disabled={!hasSelection} onClick={copySelection}
+                title="Copy selection" aria-label="Copy"><Copy /></button>
+              <button type="button" disabled={!clipboard} onClick={pasteClipboard}
+                title="Paste" aria-label="Paste"><ClipboardPaste /></button>
+              <button type="button" disabled={!hasSelection} onClick={deleteSelection}
+                title="Delete selection" aria-label="Delete selection"><Trash2 /></button>
+              <button type="button" disabled={!hasInk} onClick={clearDrawing}
+                title="Clear canvas" aria-label="Clear canvas"><RotateCcw /><span className={styles.long}>Clear</span></button>
+              <input hidden ref={importInputRef} type="file" accept="image/*"
+                aria-label="Import image" onChange={handleImportImageChange} />
+              <button type="button" className={styles.upload} aria-label="Import spell"
+                onClick={() => importInputRef.current?.click()} title="Import spell from an image">
+                <Upload /><span>Import<span className={styles.long}> spell</span></span>
+              </button>
+            </div>
+          </fieldset>
 
-          <Link
-            href="/"
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[var(--color-line-strong)] bg-[var(--color-surface)] px-4 text-sm font-semibold text-ink shadow-sm transition hover:border-[var(--color-gold)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-arcane-bright)]"
-          >
-            <Library className="h-4 w-4" aria-hidden="true" />
-            Library
-          </Link>
-        </header>
-
-        <section className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-          <div className="space-y-4">
-            <div className="rounded-md border border-stone-300 bg-white p-3 shadow-sm">
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                {(["all", "sign", "sigil"] as const).map((type) => (
-                  <button
-                    key={type}
-                    type="button"
-                    onClick={() => {
-                      setActiveType(type);
-                      setMatches([]);
-                    }}
-                    className={`rounded px-4 py-2 text-sm font-semibold capitalize transition ${
-                      activeType === type
-                        ? "bg-stone-950 text-stone-50"
-                        : "bg-stone-100 text-stone-700 hover:bg-stone-200"
-                    }`}
-                  >
-                    {type === "all" ? "All symbols" : `${type}s`}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={startNewSymbol}
-                  className="inline-flex items-center gap-2 rounded bg-amber-100 px-4 py-2 text-sm font-semibold text-amber-900 transition hover:bg-amber-200"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  New symbol
-                </button>
-                <div className="grid grid-cols-3 rounded-md border border-stone-300 bg-stone-100 p-1">
-                  <button
-                    type="button"
-                    onClick={() => setToolMode("select")}
-                    className={`inline-flex items-center justify-center rounded px-3 py-1.5 text-sm font-semibold transition ${
-                      toolMode === "select"
-                        ? "bg-stone-950 text-stone-50"
-                        : "text-stone-700 hover:bg-stone-200"
-                    }`}
-                  >
-                    Select
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setToolMode("pen")}
-                    className={`inline-flex items-center justify-center gap-2 rounded px-3 py-1.5 text-sm font-semibold transition ${
-                      toolMode === "pen"
-                        ? "bg-stone-950 text-stone-50"
-                        : "text-stone-700 hover:bg-stone-200"
-                    }`}
-                  >
-                    <PenTool className="h-4 w-4" aria-hidden="true" />
-                    Pen
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setToolMode("eraser")}
-                    className={`inline-flex items-center justify-center gap-2 rounded px-3 py-1.5 text-sm font-semibold transition ${
-                      toolMode === "eraser"
-                        ? "bg-stone-950 text-stone-50"
-                        : "text-stone-700 hover:bg-stone-200"
-                    }`}
-                  >
-                    <Eraser className="h-4 w-4" aria-hidden="true" />
-                    Eraser
-                  </button>
-                </div>
-              </div>
-
-              <div className="mb-3 flex flex-wrap items-center gap-2 border-t border-stone-200 pt-3">
-                <button
-                  type="button"
-                  onClick={() => changeZoom(zoom - ZOOM_STEP)}
-                  className="grid h-9 w-9 place-items-center rounded border border-stone-300 bg-white text-stone-700 transition hover:border-amber-600 hover:text-stone-950"
-                  aria-label="Zoom out"
-                  title="Zoom out"
-                >
-                  <ZoomOut className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <input
-                  aria-label="Canvas zoom"
-                  type="range"
-                  min={MIN_ZOOM}
-                  max={MAX_ZOOM}
-                  step={ZOOM_STEP}
-                  value={zoom}
-                  onChange={(event) => changeZoom(Number(event.target.value))}
-                  className="h-9 min-w-44 flex-1 accent-stone-950"
-                />
-                <button
-                  type="button"
-                  onClick={() => changeZoom(zoom + ZOOM_STEP)}
-                  className="grid h-9 w-9 place-items-center rounded border border-stone-300 bg-white text-stone-700 transition hover:border-amber-600 hover:text-stone-950"
-                  aria-label="Zoom in"
-                  title="Zoom in"
-                >
-                  <ZoomIn className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => changeZoom(1)}
-                  className="grid h-9 w-9 place-items-center rounded border border-stone-300 bg-white text-stone-700 transition hover:border-amber-600 hover:text-stone-950"
-                  aria-label="Reset zoom"
-                  title="Reset zoom"
-                >
-                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <span className="rounded bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-700">
-                  {Math.round(zoom * 100)}%
-                </span>
-              </div>
-
-              <div
-                ref={canvasViewportRef}
-                onWheel={handleCanvasWheel}
-                className="relative h-[72vh] min-h-96 overflow-auto rounded border border-stone-300 bg-stone-200 p-6 shadow-inner"
-              >
-                <div className="grid min-h-full min-w-full place-items-center">
+          <div className={`paper-grain ${styles.paper}`}>
+            <div ref={canvasViewportRef} className={styles.viewport}>
+              <div className={styles.plane} style={{ "--zoom": zoom } as React.CSSProperties}>
+                <div className={styles.disc}>
+                  <Compass />
+                  {guide?.assetPath && guideVisible ? (
+                    <Image className={styles.trace} alt={`Trace ${guide.name}`}
+                      src={guide.assetPath} width={512} height={512} unoptimized loading="eager" />
+                  ) : !hasInk && (
+                    <div className={styles.prompt} aria-hidden="true">
+                      {toolMode === "pen" ? <Feather /> : <PenTool />}
+                      <strong>{toolMode === "pen" ? "Draw here" : "Choose Pen to draw"}</strong>
+                      {toolMode === "pen" && <span>Use a mouse, stylus or finger</span>}
+                    </div>
+                  )}
                   <canvas
                     ref={canvasRef}
                     width={CANVAS_SIZE}
@@ -3550,600 +3528,463 @@ export default function DrawingIdentifier() {
                     onPointerMove={continueDrawing}
                     onPointerUp={stopDrawing}
                     onPointerCancel={stopDrawing}
+                    onLostPointerCapture={stopDrawing}
                     onMouseDown={handleCanvasMouseDown}
                     onContextMenu={handleCanvasContextMenu}
-                    className="block aspect-square touch-none rounded-full bg-white shadow-sm ring-1 ring-stone-400"
-                    style={{
-                      cursor:
-                        toolMode === "pen"
-                          ? PEN_CURSOR
-                          : toolMode === "eraser"
-                            ? ERASER_CURSOR
-                            : "default",
-                      width: `${zoom * 100}%`,
-                      height: "auto",
-                      maxWidth: "none",
-                    }}
+                    style={{ cursor: toolMode === "pen" ? PEN_CURSOR : toolMode === "eraser"
+                      ? ERASER_CURSOR : toolMode === "pan" ? "grab" : "default" }}
                     aria-label="Drawing canvas"
+                    aria-describedby="workshop-hint"
                   />
                 </div>
-                {importState ? (
-                  <div className="absolute inset-0 z-10 grid place-items-center bg-stone-950/45 p-6 backdrop-blur-[2px]">
-                    <div className="w-full max-w-sm rounded-md border border-stone-200 bg-white p-5 shadow-xl">
-                      <div className="mb-4 flex items-center gap-3">
-                        <div className="h-9 w-9 animate-spin rounded-full border-4 border-stone-200 border-t-stone-950" />
-                        <div>
-                          <p className="text-sm font-semibold text-stone-950">
-                            {importState.phase}
-                          </p>
-                          <p className="text-sm font-medium text-stone-600">
-                            {importState.detail}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-stone-200">
-                        <div
-                          className="h-full rounded-full bg-stone-950 transition-all duration-300"
-                          style={{ width: `${Math.round(importState.progress * 100)}%` }}
-                        />
-                      </div>
-                      <p className="mt-3 text-xs font-semibold uppercase text-stone-500">
-                        {Math.round(importState.progress * 100)}%
-                      </p>
-                    </div>
-                  </div>
-                ) : null}
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={importInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleImportImageChange}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => importInputRef.current?.click()}
-                disabled={Boolean(importState)}
-                className="inline-flex h-11 items-center gap-2 rounded border border-stone-300 bg-white px-4 text-sm font-semibold text-stone-700 transition hover:border-amber-600 hover:text-stone-950 disabled:cursor-wait disabled:text-stone-400"
-              >
-                {importState ? (
-                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-stone-300 border-t-stone-950" />
-                ) : (
-                  <Upload className="h-4 w-4" aria-hidden="true" />
-                )}
-                {importState ? "Importing..." : "Import spell"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSymbolShelf((current) => !current)}
-                className={`inline-flex h-11 items-center gap-2 rounded border px-4 text-sm font-semibold transition ${
-                  showSymbolShelf
-                    ? "border-stone-950 bg-stone-950 text-stone-50"
-                    : "border-stone-300 bg-white text-stone-700 hover:border-amber-600 hover:text-stone-950"
-                }`}
-              >
-                <Library className="h-4 w-4" aria-hidden="true" />
-                Symbols
-              </button>
-              <button
-                type="button"
-                onClick={() => updateMatches("manual")}
-                disabled={!isReady || !activeSymbol}
-                className="inline-flex h-11 items-center gap-2 rounded bg-stone-950 px-5 text-sm font-semibold text-stone-50 transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:bg-stone-400"
-              >
-                <Search className="h-4 w-4" aria-hidden="true" />
-                Refresh matches
-              </button>
-              <button
-                type="button"
-                onClick={undoStroke}
-                disabled={!activeSymbolId}
-                className="inline-flex h-11 items-center gap-2 rounded border border-stone-300 bg-white px-4 text-sm font-semibold text-stone-700 transition hover:border-amber-600 hover:text-stone-950 disabled:cursor-not-allowed disabled:text-stone-400"
-              >
-                <Undo2 className="h-4 w-4" aria-hidden="true" />
-                Undo active
-              </button>
-              <button
-                type="button"
-                onClick={copySelection}
-                disabled={!hasSelection}
-                className="inline-flex h-11 items-center gap-2 rounded border border-stone-300 bg-white px-4 text-sm font-semibold text-stone-700 transition hover:border-amber-600 hover:text-stone-950 disabled:cursor-not-allowed disabled:text-stone-400"
-              >
-                <Copy className="h-4 w-4" aria-hidden="true" />
-                Copy
-              </button>
-              <button
-                type="button"
-                onClick={pasteClipboard}
-                disabled={!clipboard}
-                className="inline-flex h-11 items-center gap-2 rounded border border-stone-300 bg-white px-4 text-sm font-semibold text-stone-700 transition hover:border-amber-600 hover:text-stone-950 disabled:cursor-not-allowed disabled:text-stone-400"
-              >
-                <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
-                Paste
-              </button>
-              <button
-                type="button"
-                onClick={clearDrawing}
-                className="inline-flex h-11 items-center gap-2 rounded border border-stone-300 bg-white px-4 text-sm font-semibold text-stone-700 transition hover:border-amber-600 hover:text-stone-950"
-              >
-                <Eraser className="h-4 w-4" aria-hidden="true" />
-                Clear canvas
-              </button>
-              <p className="text-sm font-medium text-stone-600">{status}</p>
-            </div>
-
-            {showSymbolShelf ? (
-              <div className="rounded-md border border-stone-300 bg-white p-3 shadow-sm">
-                <div className="mb-3 flex items-center justify-between gap-3">
-                  <h2 className="text-sm font-semibold uppercase tracking-wide text-stone-700">
-                    Signs and Sigils
-                  </h2>
-                  <span className="rounded bg-stone-100 px-2.5 py-1 text-xs font-semibold text-stone-600">
-                    {shelfSymbols.length}
-                  </span>
-                </div>
-
-                {shelfSymbols.length > 0 ? (
-                  <div className="grid max-h-72 grid-cols-1 gap-2 overflow-auto sm:grid-cols-2 xl:grid-cols-3">
-                    {shelfSymbols.map((reference) => (
-                      <button
-                        key={`${reference.type}-${reference.id}`}
-                        type="button"
-                        onClick={() => insertPreparedSymbol(reference)}
-                        className="flex min-h-20 items-center gap-3 rounded border border-stone-200 bg-stone-50 p-2 text-left transition hover:border-stone-950 hover:bg-white"
-                      >
-                        {reference.assetPath ? (
-                          <Image
-                            src={reference.assetPath}
-                            alt={`${reference.name} ${reference.type}`}
-                            width={52}
-                            height={52}
-                            className="h-13 w-13 shrink-0 object-contain"
-                          />
-                        ) : (
-                          <div className="grid h-13 w-13 shrink-0 place-items-center rounded border border-dashed border-stone-300 text-[10px] font-semibold uppercase text-stone-500">
-                            No vector
-                          </div>
-                        )}
-                        <span className="min-w-0">
-                          <span className="block truncate text-sm font-semibold text-stone-950">
-                            {reference.name}
-                          </span>
-                          <span className="block truncate text-xs font-medium uppercase text-stone-500">
-                            {reference.type} / {categoryLabel(reference.category)}
-                          </span>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="rounded border border-dashed border-stone-300 p-5 text-center text-sm font-medium text-stone-600">
-                    Drawable symbols are still loading.
-                  </div>
-                )}
+            {importState && (
+              <div className={styles.progress} role="status">
+                <strong>{importState.phase}</strong>
+                {importState.detail}
+                <progress value={importState.progress} max={1} aria-label="Import progress" />
               </div>
-            ) : null}
+            )}
           </div>
 
-          <aside className="space-y-4 lg:sticky lg:top-5 lg:self-start">
-            <div className="rounded-md border border-stone-300 bg-white p-5 shadow-sm">
-              <div className="mb-4 flex items-center justify-between gap-2">
-                <h2 className="text-xl font-semibold text-stone-950">Matches</h2>
-                <span className="rounded bg-stone-100 px-2.5 py-1 text-xs font-semibold uppercase text-stone-600">
-                  {filteredMatches.length || 0}
-                </span>
+          <div className={styles.footer}>
+            {guide && (
+              <div className={styles.practice}>
+                <strong>{guide.name} {guide.type}</strong>
+                <button type="button" aria-label={guideVisible ? "Hide guide" : "Show guide"}
+                  onClick={() => setGuideVisible(!guideVisible)}>
+                  {guideVisible ? <EyeOff /> : <Eye />} {guideVisible ? "Hide" : "Show"}
+                </button>
+                <button type="button" title="End practice" aria-label="End practice"
+                  onClick={() => practiceMark()}><X /></button>
               </div>
-
-              {filteredMatches.length > 0 ? (
-                <div className="space-y-3">
-                  {filteredMatches.map((match) => (
-                    <button
-                      key={`${match.type}-${match.id}`}
-                      type="button"
-                      onClick={() => applyMatch(match)}
-                      className={`w-full rounded-md border p-3 text-left transition hover:border-amber-700 hover:shadow-sm ${
-                        match.score >= MATCH_THRESHOLD
-                          ? "border-amber-500 bg-amber-50"
-                          : "border-stone-300 bg-stone-50"
-                      }`}
-                    >
-                      <div className="flex gap-3">
-                        {match.assetPath ? (
-                          <Image
-                            src={match.assetPath}
-                            alt={`${match.name} ${match.type}`}
-                            width={72}
-                            height={72}
-                            className="h-18 w-18 shrink-0 object-contain"
-                          />
-                        ) : (
-                          <div className="grid h-18 w-18 shrink-0 place-items-center rounded border border-dashed border-stone-300 text-[10px] font-semibold uppercase text-stone-500">
-                            No vector
-                          </div>
-                        )}
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="font-semibold leading-5 text-stone-950">
-                              {match.name}
-                            </h3>
-                            <span className="rounded bg-stone-950 px-2 py-0.5 text-[10px] font-semibold uppercase text-stone-50">
-                              {match.type}
-                            </span>
-                          </div>
-                          <p className="text-xs font-medium uppercase text-stone-500">
-                            {categoryLabel(match.category)}
-                          </p>
-                          <p className="text-sm font-semibold text-amber-800">
-                            {Math.round(match.score * 100)}% match
-                          </p>
-                          <p className="text-xs font-medium text-stone-500">
-                            Angle {match.detectedRotation} deg
-                          </p>
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="rounded-md border border-dashed border-stone-300 p-8 text-center text-sm font-medium text-stone-600">
-                  Draw one symbol at a time to see live close matches. Click a match to snap only the active symbol.
-                </div>
+            )}
+            <p role="status" id="workshop-hint" className={guide ? "sr-only" : styles.hint}>
+              {practice && isReady && !guide
+                ? "Guide unavailable. Draw freely or choose another symbol."
+                : status || help[toolMode]}
+            </p>
+            <fieldset className={styles.zoom} disabled={Boolean(importState)}>
+              <legend className="sr-only">Canvas view</legend>
+              {zoom > 1 && (
+                <button type="button" title="Pan canvas" aria-label="Pan canvas" aria-pressed={toolMode === "pan"}
+                  onClick={() => chooseTool(toolMode === "pan" ? "pen" : "pan")}><Hand /></button>
               )}
-            </div>
+              <button type="button" disabled={zoom <= MIN_ZOOM} onClick={() => changeZoom(zoom - ZOOM_STEP)}
+                aria-label="Zoom out" title="Zoom out"><ZoomOut /></button>
+              <input aria-label="Canvas zoom" type="range" min={MIN_ZOOM} max={MAX_ZOOM} step={ZOOM_STEP}
+                value={zoom} onChange={(event) => changeZoom(Number(event.target.value))} />
+              <button type="button" disabled={zoom >= MAX_ZOOM} onClick={() => changeZoom(zoom + ZOOM_STEP)}
+                aria-label="Zoom in" title="Zoom in"><ZoomIn /></button>
+              <button type="button" aria-label="Reset zoom" title="Reset zoom" onClick={() => changeZoom(1)}>
+                {Math.round(zoom * 100)}%
+              </button>
+            </fieldset>
+          </div>
+        </section>
 
-            <div className="rounded-md border border-stone-300 bg-white p-5 shadow-sm">
-              <h2 className="mb-4 text-xl font-semibold text-stone-950">
-                Selected Component
-              </h2>
+        <aside className={styles.sidebar} aria-label="Workshop reference" inert={Boolean(importState)}>
+          <div role="group" aria-label="Workshop panels" className={styles.tabs}>
+            {panels.map(({ id, icon: Icon, label }) => (
+              <button key={id} type="button" aria-pressed={panel === id}
+                onClick={() => {
+                  setReplacing(false);
+                  setPanel(id);
+                }}><Icon />{label}</button>
+            ))}
+          </div>
 
-              {selectedCount > 1 ? (
-                <div className="space-y-3">
-                  <p className="text-sm font-semibold text-stone-950">
-                    {selectedCount} components selected
-                  </p>
-                  <div className="rounded bg-stone-100 p-3 text-sm text-stone-700">
-                    <p>{selectedSymbolIds.size} symbol(s)</p>
-                    <p>{selectedCircleIds.size} spell circle(s)</p>
-                  </div>
-                  <p className="text-sm font-medium text-stone-600">
-                    Drag any selected component to move the whole selection. Use Ctrl-click to add or remove individual components.
-                  </p>
+          <div className={styles.content} key={panel}>
+            {isReady && preparedSymbols.length === 0 && panel !== "inspect" && (
+              <p role="alert">Symbols couldn’t load. Freehand drawing is still available.</p>
+            )}
+            {panel === "matches" && (
+              <>
+                <div className={styles.heading}>
+                  <h2>Live matches</h2>
+                  <button type="button" onClick={() => updateMatches("manual")}
+                    disabled={!preparedSymbols.length || !activeSymbol}
+                    aria-label="Refresh matches" title="Refresh matches"><RefreshCw /></button>
                 </div>
-              ) : selectedSymbol ? (
-                <div className="space-y-4">
-                  <div>
-                    <p className="text-sm font-semibold text-stone-950">
-                      {selectedSymbol.replacement?.reference.name ?? "Freehand symbol"}
+                {filters}
+                {filteredMatches.length ? (
+                  <>
+                    <p>{filteredMatches[0].score < MATCH_THRESHOLD ? "No close match yet. " : ""}
+                      Choose a match to replace your mark.</p>
+                    <div className={styles.rows}>
+                      {filteredMatches.map((match) => (
+                        <button key={referenceKey(match)} type="button"
+                          onClick={() => applyMatch(match)} className={styles.row}>
+                          {match.assetPath && <Image src={match.assetPath} alt="" width={52} height={52} />}
+                          <span><strong>{match.name}</strong>
+                            <small>{match.type} · {categoryLabel(match.category)} · {match.detectedRotation}&deg;</small>
+                          </span>
+                          <b>{Math.round(match.score * 100)}%</b>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p>{activeSymbol && !isReady ? "Loading symbols to compare your ink..." :
+                      activeSymbol && preparedSymbols.length ? "Comparing your ink…" :
+                      guide ? `Trace the ${guide.name} ${guide.type} to compare your ink. End practice to draw spell circles.` :
+                      "Draw one mark at a time. Choose a match to turn your sketch into a symbol."}</p>
+                    <div className={styles.rule} />
+                    <h3>Practice a mark</h3>
+                    <p>Pick a guide to trace on the canvas.</p>
+                    <div className={styles.starters}>
+                      {starters.map((reference) => (
+                        <button key={referenceKey(reference)} type="button"
+                          aria-label={`Practice ${reference.name} ${reference.type}`}
+                          aria-pressed={guide === reference} onClick={() => practiceMark(reference)}>
+                          {reference.assetPath && <Image src={reference.assetPath} alt="" width={76} height={76} />}
+                          {reference.name}
+                        </button>
+                      ))}
+                    </div>
+                    <button className={styles.primary} type="button" onClick={() => {
+                      setActiveType("all");
+                      setQuery("");
+                      setPanel("symbols");
+                      setReplacing(false);
+                    }}><BookOpen /> Browse all symbols</button>
+                  </>
+                )}
+              </>
+            )}
+
+            {panel === "symbols" && (
+              <>
+                <h2>{swapping ? "Change symbol" : "Signs and sigils"}</h2>
+                <label className={styles.search}>
+                  <Search />
+                  <input aria-label="Search symbols" placeholder="Search symbols" type="search"
+                    value={query} onChange={(event) => setQuery(event.target.value)} />
+                </label>
+                {filters}
+                <p>{swapping ? "Choose a replacement for the selected mark." :
+                  "Choose a symbol to place it, or trace its outline."}</p>
+                <div className={styles.rows}>
+                  {shelfSymbols.map((reference) => (
+                    <div key={referenceKey(reference)} className={styles.row}>
+                      <button type="button"
+                        aria-label={`${swapping ? "Replace with" : "Insert"} ${reference.name} ${reference.type}`}
+                        onClick={() => swapping ? changeSelectedSymbolReference(referenceKey(reference)) : insertPreparedSymbol(reference)}>
+                        {reference.assetPath && <Image src={reference.assetPath} alt="" width={52} height={52} />}
+                        <span><strong>{reference.name}</strong>
+                          <small>{reference.type} · {categoryLabel(reference.category)}</small>
+                        </span>
+                        <Plus />
+                      </button>
+                      {!swapping && (
+                        <button type="button" aria-label={`Practice ${reference.name} ${reference.type}`}
+                          onClick={() => practiceMark(reference)}>Trace</button>
+                      )}
+                    </div>
+                  ))}
+                  {!shelfSymbols.length && <p>{isReady ? "No matching symbols." : "Loading symbols…"}</p>}
+                </div>
+              </>
+            )}
+
+            {panel === "inspect" && (
+              <div className={styles.inspector}
+                onFocus={(event) => {
+                  if (event.target instanceof HTMLTextAreaElement) rememberDrawing();
+                }}
+                onPointerDown={(event) => {
+                  if (event.target instanceof HTMLInputElement) rememberDrawing();
+                }}
+                onKeyDown={(event) => {
+                  if (event.target instanceof HTMLInputElement && !event.repeat &&
+                    (event.key.startsWith("Arrow") || event.key === " ")) rememberDrawing();
+                }}>
+                <h2>Selected component</h2>
+                {selectedCount > 1 ? (
+                  <div className="space-y-3">
+                    <p className="text-sm font-semibold text-ink">
+                      {selectedCount} components selected
                     </p>
-                    <p className="text-xs font-medium uppercase text-stone-500">
-                      {selectedSymbol.replacement?.reference.type ?? "unidentified"} component
+                    <div className="rounded bg-parchment p-3 text-sm text-ink">
+                      <p>{selectedSymbolIds.size} symbol(s)</p>
+                      <p>{selectedCircleIds.size} spell circle(s)</p>
+                    </div>
+                    <p className="text-sm font-medium text-ink">
+                      Drag any selected component to move the whole selection. Use Shift-click to add or remove individual components.
                     </p>
                   </div>
-
-                  <div className="space-y-2">
-                    <p className="text-sm font-semibold text-stone-700">Change symbol</p>
-                    <button
-                      type="button"
-                      onClick={() => setShowChangeSymbolPicker((current) => !current)}
-                      className="flex w-full items-center justify-between gap-3 rounded border border-stone-300 bg-white p-2 text-left text-sm font-medium text-stone-800 transition hover:border-stone-950"
-                    >
-                      <span className="flex min-w-0 items-center gap-3">
-                        {selectedSymbol.replacement?.reference.assetPath ? (
-                          <Image
-                            src={selectedSymbol.replacement.reference.assetPath}
-                            alt={selectedSymbol.replacement.reference.name}
-                            width={36}
-                            height={36}
-                            className="h-9 w-9 shrink-0 object-contain"
-                          />
-                        ) : (
-                          <span className="grid h-9 w-9 shrink-0 place-items-center rounded border border-dashed border-stone-300 text-[9px] font-semibold uppercase text-stone-500">
-                            none
-                          </span>
-                        )}
-                        <span className="min-w-0">
-                          <span className="block truncate">
-                            {selectedSymbol.replacement?.reference.name ?? "Choose a known sign or sigil"}
-                          </span>
-                          <span className="block text-xs font-semibold uppercase text-stone-500">
-                            {selectedSymbol.replacement?.reference.type ?? "unidentified"}
-                          </span>
-                        </span>
-                      </span>
-                      <span className="text-xs font-semibold uppercase text-stone-500">
-                        {showChangeSymbolPicker ? "Close" : "Open"}
-                      </span>
-                    </button>
-                    {showChangeSymbolPicker ? (
-                      <div className="max-h-72 overflow-auto rounded border border-stone-300 bg-white p-2 shadow-sm">
-                        <div className="grid grid-cols-1 gap-2">
-                          {preparedSymbols.map((reference) => (
-                            <button
-                              key={referenceKey(reference)}
-                              type="button"
-                              onClick={() => changeSelectedSymbolReference(referenceKey(reference))}
-                              className="flex min-h-14 items-center gap-3 rounded border border-stone-200 bg-stone-50 p-2 text-left transition hover:border-stone-950 hover:bg-white"
-                            >
-                              {reference.assetPath ? (
-                                <Image
-                                  src={reference.assetPath}
-                                  alt={reference.name}
-                                  width={40}
-                                  height={40}
-                                  className="h-10 w-10 shrink-0 object-contain"
-                                />
-                              ) : (
-                                <span className="grid h-10 w-10 shrink-0 place-items-center rounded border border-dashed border-stone-300 text-[9px] font-semibold uppercase text-stone-500">
-                                  none
-                                </span>
-                              )}
-                              <span className="min-w-0">
-                                <span className="block truncate text-sm font-semibold text-stone-950">
-                                  {reference.name}
-                                </span>
-                                <span className="block text-xs font-semibold uppercase text-stone-500">
-                                  {reference.type} / {categoryLabel(reference.category)}
-                                </span>
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <label className="block text-sm font-semibold text-stone-700">
-                    Rotation {selectedSymbol.rotation} deg
-                    <input
-                      type="range"
-                      min="-180"
-                      max="180"
-                      step="1"
-                      value={selectedSymbol.rotation}
-                      onChange={(event) =>
-                        updateSelectedSymbol((symbol) => ({
-                          ...symbol,
-                          rotation: Number(event.target.value),
-                        }))
-                      }
-                      className="mt-2 w-full accent-stone-950"
-                    />
-                  </label>
-
-                  <label className="block text-sm font-semibold text-stone-700">
-                    Scale {selectedSymbol.scale.toFixed(2)}x
-                    <input
-                      type="range"
-                      min="0.35"
-                      max="2.5"
-                      step="0.05"
-                      value={selectedSymbol.scale}
-                      onChange={(event) =>
-                        updateSelectedSymbol((symbol) => ({
-                          ...symbol,
-                          scale: Number(event.target.value),
-                        }))
-                      }
-                      className="mt-2 w-full accent-stone-950"
-                    />
-                  </label>
-
-                  <label className="block text-sm font-semibold text-stone-700">
-                    Power tweak {selectedSymbol.tweaks.power.toFixed(2)}
-                    <input
-                      type="range"
-                      min="0"
-                      max="2"
-                      step="0.05"
-                      value={selectedSymbol.tweaks.power}
-                      onChange={(event) =>
-                        updateSelectedSymbol((symbol) => ({
-                          ...symbol,
-                          tweaks: {
-                            ...symbol.tweaks,
-                            power: Number(event.target.value),
-                          },
-                        }))
-                      }
-                      className="mt-2 w-full accent-stone-950"
-                    />
-                  </label>
-
-                  <label className="flex items-center gap-2 text-sm font-semibold text-stone-700">
-                    <input
-                      type="checkbox"
-                      checked={selectedSymbol.tweaks.inverted}
-                      onChange={(event) =>
-                        updateSelectedSymbol((symbol) => ({
-                          ...symbol,
-                          tweaks: {
-                            ...symbol.tweaks,
-                            inverted: event.target.checked,
-                          },
-                        }))
-                      }
-                      className="h-4 w-4 accent-stone-950"
-                    />
-                    Inverted / reversed
-                  </label>
-
-                  <label className="block text-sm font-semibold text-stone-700">
-                    Annotation note
-                    <textarea
-                      value={selectedSymbol.annotation?.note ?? ""}
-                      onChange={(event) =>
-                        updateSelectedSymbol((symbol) => ({
-                          ...symbol,
-                          annotation: {
-                            ...(symbol.annotation ?? defaultAnnotation()),
-                            note: event.target.value,
-                          },
-                        }))
-                      }
-                      rows={3}
-                      className="mt-2 w-full rounded border border-stone-300 bg-white p-2 text-sm font-medium text-stone-800 outline-none focus:border-stone-950"
-                      placeholder="Notes about this unknown or imported symbol"
-                    />
-                  </label>
-
-                  <label className="block text-sm font-semibold text-stone-700">
-                    Possible effect
-                    <textarea
-                      value={selectedSymbol.annotation?.possibleEffect ?? ""}
-                      onChange={(event) =>
-                        updateSelectedSymbol((symbol) => ({
-                          ...symbol,
-                          annotation: {
-                            ...(symbol.annotation ?? defaultAnnotation()),
-                            possibleEffect: event.target.value,
-                          },
-                        }))
-                      }
-                      rows={3}
-                      className="mt-2 w-full rounded border border-stone-300 bg-white p-2 text-sm font-medium text-stone-800 outline-none focus:border-stone-950"
-                      placeholder="Hypothesis for later compiler review"
-                    />
-                  </label>
-
-                  {selectedSymbol.imported ? (
-                    <div className="rounded bg-stone-100 p-3 text-sm text-stone-700">
-                      <p>
-                        Import confidence:{" "}
-                        <span className="font-semibold text-stone-950">
-                          {Math.round(selectedSymbol.imported.confidence * 100)}%
-                        </span>
+                ) : selectedSymbol ? (
+                  <div className="space-y-4">
+                    <div>
+                      <p className="text-sm font-semibold text-ink">
+                        {selectedSymbol.replacement?.reference.name ?? "Freehand symbol"}
                       </p>
-                      <p>
-                        Imported match:{" "}
-                        <span className="font-semibold text-stone-950">
-                          {selectedSymbol.imported.matchName ?? "unknown"}
-                        </span>
+                      <p className="text-xs font-medium uppercase text-ink-soft">
+                        {selectedSymbol.replacement?.reference.type ?? "unidentified"} component
                       </p>
                     </div>
-                  ) : null}
 
-                  <div className="rounded bg-stone-100 p-3 text-sm text-stone-700">
-                    <p>
-                      Parent spell:{" "}
-                      <span className="font-semibold text-stone-950">
-                        {selectedSymbolParentId ?? "none"}
-                      </span>
-                    </p>
-                    {selectedSymbolRelative ? (
-                      <p>
-                        Spell position: r{" "}
-                        {selectedSymbolRelative.radialDistanceRatio}, angle{" "}
-                        {selectedSymbolRelative.angleDegrees} deg
-                      </p>
+                    <button type="button" className={styles.primary} onClick={() => {
+                      setReplacing(true);
+                      setQuery("");
+                      setActiveType("all");
+                      setPanel("symbols");
+                    }}>
+                      <RefreshCw /> Change symbol
+                    </button>
+
+                    <label className="block text-sm font-semibold text-ink">
+                      Rotation {Math.round(normalizeDegrees(selectedSymbol.rotation))} deg
+                      <input
+                        type="range"
+                        min="0"
+                        max="360"
+                        step="1"
+                        value={Math.round(normalizeDegrees(selectedSymbol.rotation))}
+                        onChange={(event) =>
+                          updateSelectedSymbol((symbol) =>
+                            rotateSymbol(symbol, selectedSymbolCenter ?? CANVAS_CENTER, Number(event.target.value)),
+                          )
+                        }
+                        className="mt-2 w-full accent-arcane"
+                      />
+                    </label>
+
+                    <label className="block text-sm font-semibold text-ink">
+                      Scale {selectedSymbol.scale.toFixed(2)}x
+                      <input
+                        type="range"
+                        min="0.25"
+                        max="3"
+                        step="0.05"
+                        value={selectedSymbol.scale}
+                        onChange={(event) =>
+                          updateSelectedSymbol((symbol) =>
+                            scaleSymbol(symbol, selectedSymbolCenter ?? CANVAS_CENTER, Number(event.target.value), 1),
+                          )
+                        }
+                        className="mt-2 w-full accent-arcane"
+                      />
+                    </label>
+
+                    <label className="block text-sm font-semibold text-ink">
+                      Power tweak {selectedSymbol.tweaks.power.toFixed(2)}
+                      <input
+                        type="range"
+                        min="0"
+                        max="2"
+                        step="0.05"
+                        value={selectedSymbol.tweaks.power}
+                        onChange={(event) =>
+                          updateSelectedSymbol((symbol) => ({
+                            ...symbol,
+                            tweaks: {
+                              ...symbol.tweaks,
+                              power: Number(event.target.value),
+                            },
+                          }))
+                        }
+                        className="mt-2 w-full accent-arcane"
+                      />
+                    </label>
+
+                    <label className="flex items-center gap-2 text-sm font-semibold text-ink">
+                      <input
+                        type="checkbox"
+                        checked={selectedSymbol.tweaks.inverted}
+                        onChange={(event) =>
+                          updateSelectedSymbol((symbol) => ({
+                            ...symbol,
+                            tweaks: {
+                              ...symbol.tweaks,
+                              inverted: event.target.checked,
+                            },
+                          }))
+                        }
+                        className="h-4 w-4 accent-arcane"
+                      />
+                      Inverted / reversed
+                    </label>
+
+                    <label className="block text-sm font-semibold text-ink">
+                      Annotation note
+                      <textarea
+                        value={selectedSymbol.annotation?.note ?? ""}
+                        onChange={(event) =>
+                          updateSelectedSymbol((symbol) => ({
+                            ...symbol,
+                            annotation: {
+                              ...(symbol.annotation ?? defaultAnnotation()),
+                              note: event.target.value,
+                            },
+                          }))
+                        }
+                        rows={2}
+                        className="mt-2 w-full rounded border border-line bg-surface p-2 text-sm font-medium text-ink outline-none focus:border-arcane"
+                        placeholder="Add a note"
+                      />
+                    </label>
+
+                    <label className="block text-sm font-semibold text-ink">
+                      Possible effect
+                      <textarea
+                        value={selectedSymbol.annotation?.possibleEffect ?? ""}
+                        onChange={(event) =>
+                          updateSelectedSymbol((symbol) => ({
+                            ...symbol,
+                            annotation: {
+                              ...(symbol.annotation ?? defaultAnnotation()),
+                              possibleEffect: event.target.value,
+                            },
+                          }))
+                        }
+                        rows={2}
+                        className="mt-2 w-full rounded border border-line bg-surface p-2 text-sm font-medium text-ink outline-none focus:border-arcane"
+                        placeholder="Describe the effect"
+                      />
+                    </label>
+
+                    {selectedSymbol.imported ? (
+                      <div className="rounded bg-parchment p-3 text-sm text-ink">
+                        <p>
+                          Import confidence:{" "}
+                          <span className="font-semibold text-ink">
+                            {Math.round(selectedSymbol.imported.confidence * 100)}%
+                          </span>
+                        </p>
+                        <p>
+                          Imported match:{" "}
+                          <span className="font-semibold text-ink">
+                            {selectedSymbol.imported.matchName ?? "unknown"}
+                          </span>
+                        </p>
+                      </div>
                     ) : null}
-                  </div>
-                </div>
-              ) : selectedCircle ? (
-                <div className="space-y-4">
-                  <div>
-                    <p className="text-sm font-semibold text-stone-950">
-                      Spell boundary
-                    </p>
-                    <p className="text-xs font-medium uppercase text-stone-500">
-                      Boundary quality {Math.round(selectedCircle.perfection * 100)}%
-                    </p>
-                  </div>
 
-                  <label className="block text-sm font-semibold text-stone-700">
-                    Radius {Math.round(selectedCircle.radius)}
-                    <input
-                      type="range"
-                      min="20"
-                      max={CANVAS_SIZE / 2}
-                      step="1"
-                      value={selectedCircle.radius}
-                      onChange={(event) =>
-                        updateSelectedCircle((circle) => ({
-                          ...circle,
-                          radius: Number(event.target.value),
-                        }))
-                      }
-                      className="mt-2 w-full accent-stone-950"
-                    />
-                  </label>
-
-                  <label className="block text-sm font-semibold text-stone-700">
-                    Rotation {selectedCircle.rotation} deg
-                    <input
-                      type="range"
-                      min="-180"
-                      max="180"
-                      step="1"
-                      value={selectedCircle.rotation}
-                      onChange={(event) =>
-                        updateSelectedCircle((circle) => ({
-                          ...circle,
-                          rotation: Number(event.target.value),
-                        }))
-                      }
-                      className="mt-2 w-full accent-stone-950"
-                    />
-                  </label>
-
-                  <div className="rounded bg-stone-100 p-3 text-sm text-stone-700">
-                    <p>
-                      Parent spell:{" "}
-                      <span className="font-semibold text-stone-950">
-                        {selectedCircleParentId ?? "none"}
-                      </span>
-                    </p>
-                    {selectedCircleRelative ? (
+                    <div className="rounded bg-parchment p-3 text-sm text-ink">
                       <p>
-                        Nested position: r{" "}
-                        {selectedCircleRelative.radialDistanceRatio}, angle{" "}
-                        {selectedCircleRelative.angleDegrees} deg
+                        Parent spell:{" "}
+                        <span className="font-semibold text-ink">
+                          {selectedSymbolParentId ?? "none"}
+                        </span>
                       </p>
-                    ) : null}
+                      {selectedSymbolRelative ? (
+                        <p>
+                          Spell position: r{" "}
+                          {selectedSymbolRelative.radialDistanceRatio}, angle{" "}
+                          {selectedSymbolRelative.angleDegrees} deg
+                        </p>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <div className="rounded-md border border-dashed border-stone-300 p-6 text-center text-sm font-medium text-stone-600">
-                  Use Select, then click a symbol or spell boundary to edit its stored data.
-                </div>
-              )}
-            </div>
+                ) : selectedCircle ? (
+                  <div className="space-y-4">
+                    <div>
+                      <p className="text-sm font-semibold text-ink">
+                        Spell boundary
+                      </p>
+                      <p className="text-xs font-medium uppercase text-ink-soft">
+                        Boundary quality {Math.round(selectedCircle.perfection * 100)}%
+                      </p>
+                    </div>
 
-            <div className="rounded-md border border-stone-300 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="text-xl font-semibold text-stone-950">Spell Grammar</h2>
-                <button
-                  type="button"
-                  onClick={copyGrammarText}
-                  className="inline-flex items-center gap-1.5 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold uppercase text-stone-600 transition hover:border-amber-600 hover:text-stone-950"
-                >
-                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                  Copy
-                </button>
-              </div>
-              <pre className="max-h-72 whitespace-pre-wrap overflow-auto rounded bg-stone-100 p-3 text-xs leading-5 text-stone-800">
-                {spellGrammarText}
-              </pre>
-            </div>
+                    <label className="block text-sm font-semibold text-ink">
+                      Radius {Math.round(selectedCircle.radius)}
+                      <input
+                        type="range"
+                        min="12"
+                        max={CANVAS_SIZE}
+                        step="1"
+                        value={selectedCircle.radius}
+                        onChange={(event) =>
+                          updateSelectedCircle((circle) =>
+                            scaleCircle(circle, Number(event.target.value)),
+                          )
+                        }
+                        className="mt-2 w-full accent-arcane"
+                      />
+                    </label>
 
-            <div className="rounded-md border border-stone-300 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <h2 className="text-xl font-semibold text-stone-950">Spell Data</h2>
-                <span className="rounded bg-stone-100 px-2.5 py-1 text-xs font-semibold uppercase text-stone-600">
-                  JSON
-                </span>
+                    <label className="block text-sm font-semibold text-ink">
+                      Rotation {Math.round(normalizeDegrees(selectedCircle.rotation))} deg
+                      <input
+                        type="range"
+                        min="0"
+                        max="360"
+                        step="1"
+                        value={Math.round(normalizeDegrees(selectedCircle.rotation))}
+                        onChange={(event) =>
+                          updateSelectedCircle((circle) =>
+                            rotateCircle(circle, Number(event.target.value)),
+                          )
+                        }
+                        className="mt-2 w-full accent-arcane"
+                      />
+                    </label>
+
+                    <div className="rounded bg-parchment p-3 text-sm text-ink">
+                      <p>
+                        Parent spell:{" "}
+                        <span className="font-semibold text-ink">
+                          {selectedCircleParentId ?? "none"}
+                        </span>
+                      </p>
+                      {selectedCircleRelative ? (
+                        <p>
+                          Nested position: r{" "}
+                          {selectedCircleRelative.radialDistanceRatio}, angle{" "}
+                          {selectedCircleRelative.angleDegrees} deg
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-md border border-dashed border-line p-6 text-center text-sm font-medium text-ink">
+                    Use Select to edit a symbol or spell circle. Drag across several to move them together.
+                  </div>
+                )}
+                <details>
+                  <summary>Spell Grammar</summary>
+                  <button type="button" onClick={copyGrammarText} aria-label="Copy spell grammar">
+                    <Copy /> Copy grammar
+                  </button>
+                  <pre>{spellGrammarText}</pre>
+                </details>
+                <details>
+                  <summary>Spell Data · JSON</summary>
+                  <pre>{JSON.stringify(spellSnapshot, null, 2)}</pre>
+                </details>
               </div>
-              <pre className="max-h-72 overflow-auto rounded bg-stone-950 p-3 text-xs leading-5 text-stone-50">
-                {JSON.stringify(spellSnapshot, null, 2)}
-              </pre>
-            </div>
-          </aside>
-        </section>
-      </main>
-    </div>
+            )}
+          </div>
+        </aside>
+      </div>
+    </main>
+  );
+}
+
+function Compass() {
+  return (
+    <svg className={styles.compass} viewBox="0 0 560 560" fill="none" stroke="currentColor" aria-hidden="true">
+      <circle cx="280" cy="280" r="256" strokeWidth="1.5" />
+      <circle cx="280" cy="280" r="260" strokeWidth="0.7" />
+      <circle cx="280" cy="280" r="269" strokeWidth="0.8" />
+      <circle cx="280" cy="280" r="213" strokeDasharray="2 7" opacity=".45" />
+      <path d="M24 280H536 M280 24V536" strokeDasharray="5 7" opacity=".26" />
+      {Array.from({ length: 120 }, (_, index) => (
+        <path key={index} transform={`rotate(${index * 3} 280 280)`}
+          d={index % 5 === 0 ? "M280 11v9" : "M280 11v3"} opacity=".75" />
+      ))}
+      {Array.from({ length: 8 }, (_, index) => (
+        <g key={index} transform={`rotate(${index * 45} 280 280)`}>
+          <path d="M267 14 Q276 13 280 1 Q284 13 293 14 Q283 15 280 26 Q277 15 267 14Z"
+            fill="#faf6ec" />
+          <path d="M277 14 280 8 283 14 280 20Z" fill="currentColor" />
+        </g>
+      ))}
+    </svg>
   );
 }
 
@@ -4227,8 +4068,7 @@ async function redrawSpellCanvas({
     return;
   }
 
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+  context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 
   for (const layer of importedInkLayers) {
     const image = await cachedImage(layer.dataUrl, imageCache);
@@ -4238,12 +4078,6 @@ async function redrawSpellCanvas({
     }
 
     context.drawImage(image, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
-  }
-
-  for (const symbol of symbols) {
-    if (symbol.imported) {
-      eraseImportedSymbolPatch(context, symbol);
-    }
   }
 
   for (const circle of circles) {
@@ -4297,18 +4131,13 @@ function drawCircleComponent(
 ) {
   context.save();
 
-  if (circle.imported && !selected && !glowing) {
-    context.restore();
-    return;
-  }
-
   if (circle.sourceStroke.length > 1) {
     context.beginPath();
-    context.strokeStyle = "#000000";
-    context.lineWidth = glowing ? CIRCLE_LINE_WIDTH + 4 : CIRCLE_LINE_WIDTH;
+    context.strokeStyle = "#181826";
+    context.lineWidth = circle.imported ? IMPORT_LINE_WIDTH : CIRCLE_LINE_WIDTH;
     context.lineCap = "round";
     context.lineJoin = "round";
-    context.shadowColor = glowing ? "rgba(0, 0, 0, 0.55)" : "transparent";
+    context.shadowColor = glowing ? "#d5af6c" : "transparent";
     context.shadowBlur = glowing ? 24 : 0;
     context.moveTo(circle.sourceStroke[0].x, circle.sourceStroke[0].y);
 
@@ -4334,31 +4163,6 @@ function drawCircleComponent(
   context.restore();
 }
 
-function eraseImportedSymbolPatch(context: CanvasRenderingContext2D, symbol: DrawnSymbol) {
-  const importedBounds = symbol.imported?.bounds;
-  const visualBox = importedBounds ? null : symbolVisualBox(symbol);
-
-  if (!importedBounds && !visualBox) {
-    return;
-  }
-
-  const padding = 8;
-  const x = importedBounds?.x ?? (visualBox?.minX ?? 0);
-  const y = importedBounds?.y ?? (visualBox?.minY ?? 0);
-  const width = importedBounds?.size ?? ((visualBox?.maxX ?? 0) - (visualBox?.minX ?? 0));
-  const height = importedBounds?.size ?? ((visualBox?.maxY ?? 0) - (visualBox?.minY ?? 0));
-
-  context.save();
-  context.fillStyle = "#ffffff";
-  context.fillRect(
-    Math.max(0, x - padding),
-    Math.max(0, y - padding),
-    Math.min(CANVAS_SIZE, width + padding * 2),
-    Math.min(CANVAS_SIZE, height + padding * 2),
-  );
-  context.restore();
-}
-
 function drawReplacementSymbol(
   context: CanvasRenderingContext2D,
   image: HTMLImageElement,
@@ -4378,18 +4182,8 @@ function drawReplacementSymbol(
   context.translate(centerX, centerY);
   context.rotate((symbol.rotation * Math.PI) / 180);
   context.drawImage(image, -size / 2, -size / 2, size, size);
-
-  if (selected) {
-    context.strokeStyle = "#111827";
-    context.lineWidth = 2;
-    context.setLineDash([8, 6]);
-    context.strokeRect(-size / 2 - 6, -size / 2 - 6, size + 12, size + 12);
-    context.setLineDash([]);
-    drawHandle(context, { x: size / 2 + 16, y: 0 });
-    drawHandle(context, { x: size / 2 + 18, y: size / 2 + 18 }, true);
-  }
-
   context.restore();
+  drawSymbolSelection(context, symbol, selected);
 }
 
 function drawSymbolSelection(
@@ -4438,8 +4232,8 @@ function drawSelectionBox(context: CanvasRenderingContext2D, selectionBox: Selec
 
 function drawHandle(context: CanvasRenderingContext2D, point: Point, rotate = false) {
   context.save();
-  context.fillStyle = rotate ? "#111827" : "#ffffff";
-  context.strokeStyle = "#111827";
+  context.fillStyle = rotate ? "#553b72" : "#faf6ec";
+  context.strokeStyle = "#553b72";
   context.lineWidth = 2;
   context.beginPath();
   context.rect(
@@ -4452,7 +4246,7 @@ function drawHandle(context: CanvasRenderingContext2D, point: Point, rotate = fa
   context.stroke();
 
   if (rotate) {
-    context.strokeStyle = "#111827";
+    context.strokeStyle = "#faf6ec";
     context.lineWidth = 1.5;
     context.beginPath();
     context.arc(point.x, point.y, 4, 0, Math.PI * 1.5);
@@ -4482,7 +4276,7 @@ function drawMark(context: CanvasRenderingContext2D, mark: Mark, lineWidth = DRA
   context.save();
   context.lineCap = "round";
   context.lineJoin = "round";
-  context.strokeStyle = "#000000";
+  context.strokeStyle = "#181826";
   context.lineWidth = lineWidth;
   context.beginPath();
   context.moveTo(stroke[0].x, stroke[0].y);
@@ -4778,6 +4572,7 @@ function thresholdLayerDataUrl(imageData: ImageData) {
   }
 
   const output = layerContext.createImageData(CANVAS_SIZE, CANVAS_SIZE);
+  let hasInk = false;
 
   for (let index = 0; index < imageData.data.length; index += 4) {
     const darkness =
@@ -4790,9 +4585,11 @@ function thresholdLayerDataUrl(imageData: ImageData) {
       output.data[index + 1] = 0;
       output.data[index + 2] = 0;
       output.data[index + 3] = 255;
+      hasInk = true;
     }
   }
 
+  if (!hasInk) return null;
   layerContext.putImageData(output, 0, 0);
   return layerCanvas.toDataURL("image/png");
 }

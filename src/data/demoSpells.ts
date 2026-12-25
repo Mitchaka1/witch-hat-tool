@@ -127,7 +127,7 @@ const components = {
     name: "Crush",
     kind: "sign",
     assetPath: "/vectors/signs/Crush.svg",
-    role: "Applies inward pressure; its inverted cage use closes around a target.",
+    role: "Inverted Crush temporarily reforms loose sand into the cage.",
   },
 } as const satisfies Record<string, LibraryComponent>;
 
@@ -283,7 +283,7 @@ export const demoSpells = [
     accent: "#d1a85d",
     librarySourceUrl: sourceUrl,
     formationDescription:
-      "Earth gathers nearby sand, Column raises it, and the inverted Crush formation closes the cage inward.",
+      "Earth gathers nearby sand, Column raises it, and inverted Crush reforms it into a cage.",
     libraryComponents: [
       components.earth,
       components.column,
@@ -386,7 +386,7 @@ export const demoSpells = [
     qualityScaling: {
       damage: true,
       size: true,
-      speed: false,
+      speed: true,
       duration: false,
       push: true,
       height: false,

@@ -18,7 +18,9 @@ describe("SpellList", () => {
     );
 
     expect(screen.getAllByRole("button")).toHaveLength(8);
-    expect(screen.getByText("Fire + Column + Region")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Flame Shot Seal, 12 ink" }),
+    ).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(
       screen.getByRole("button", { name: /Watershot Seal/i }),
     );

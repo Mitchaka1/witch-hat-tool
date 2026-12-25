@@ -9,7 +9,6 @@ test("loads a prepared page and uses it in the arena", async ({ page }) => {
   });
 
   await page.addInitScript((prepared) => {
-    window.localStorage.setItem("wha:onboarding:v1", "done");
     window.localStorage.setItem(
       "ink-grimoire-arena:prepared-spells:v1",
       JSON.stringify([prepared]),
@@ -20,7 +19,7 @@ test("loads a prepared page and uses it in the arena", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "Prepare your spellbook" }),
   ).toBeVisible();
-  await expect(page.getByText("1 pages", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 page", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Enter the arena" }).click();
   await expect(page).toHaveURL(/\/arena$/);
@@ -29,14 +28,14 @@ test("loads a prepared page and uses it in the arena", async ({ page }) => {
   ).toBeVisible();
 
   const stage = page.getByLabel("Ink Grimoire Arena combat stage");
-  await stage.click({ position: { x: 780, y: 430 } });
+  await stage.click();
   await expect(
-    page.locator("article").getByText(/3 uses/),
+    page.getByRole("group", { name: "Grimoire pages" }).getByText(/3 uses/),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Restart" }).click();
   await expect(
-    page.locator("article").getByText(/4 uses/),
+    page.getByRole("group", { name: "Grimoire pages" }).getByText(/4 uses/),
   ).toBeVisible();
 });
 
@@ -57,7 +56,6 @@ test("automatically advances when the selected page is spent", async ({
 
   await page.addInitScript(
     (prepared) => {
-      window.localStorage.setItem("wha:onboarding:v1", "done");
       window.localStorage.setItem(
         "ink-grimoire-arena:prepared-spells:v1",
         JSON.stringify(prepared),
@@ -68,7 +66,7 @@ test("automatically advances when the selected page is spent", async ({
   await page.goto("/arena");
 
   const stage = page.getByLabel("Ink Grimoire Arena combat stage");
-  await stage.click({ position: { x: 780, y: 430 } });
+  await stage.click();
 
   await expect(
     page.getByRole("button", { name: "Select Flame Shot Seal" }),
@@ -88,7 +86,6 @@ test("keeps touch movement controls visible with the arena", async ({
   });
 
   await page.addInitScript((pageData) => {
-    window.localStorage.setItem("wha:onboarding:v1", "done");
     window.localStorage.setItem(
       "ink-grimoire-arena:prepared-spells:v1",
       JSON.stringify([pageData]),
@@ -102,4 +99,35 @@ test("keeps touch movement controls visible with the arena", async ({
   await expect(
     page.getByRole("button", { name: "Cast", exact: true }),
   ).toBeInViewport();
+});
+
+test("trace a library spell, fight, pause and return to the saved book", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Study Water sigil" }).click();
+  await page.getByRole("link", { name: /Watershot Seal/ }).click();
+  const canvas = page.getByLabel("Trace the outer ring for Watershot Seal");
+  await expect(canvas).toBeVisible();
+  const bind = page.getByRole("button", { name: "Bind to grimoire" });
+  await canvas.click();
+  await expect(bind).toBeDisabled();
+  const box = (await canvas.boundingBox())!;
+  for (let step = 0; step <= 64; step++) {
+    const angle = step * Math.PI / 32;
+    await page.mouse.move(
+      box.x + box.width * (0.5 + 0.42 * Math.cos(angle)),
+      box.y + box.height * (0.5 + 0.42 * Math.sin(angle)),
+    );
+    if (!step) await page.mouse.down();
+  }
+  await page.mouse.up();
+  await bind.click();
+  await page.getByRole("button", { name: "Enter the arena" }).click();
+  const water = page.getByRole("button", { name: "Select Watershot Seal" });
+  await expect(water).toContainText("4 uses");
+  await page.keyboard.press("f");
+  await expect(water).toContainText("3 uses");
+  await page.keyboard.press("p");
+  await expect(page.getByRole("heading", { name: "Duel paused" })).toBeVisible();
+  await page.getByRole("link", { name: "Reprepare", exact: true }).first().click();
+  await expect(page.getByText("1 page", { exact: true })).toBeVisible();
 });

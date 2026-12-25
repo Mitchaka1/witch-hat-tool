@@ -23,7 +23,7 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: "welcome",
     eyebrow: "Witch Hat Atelier",
-    title: "Welcome to the Atelier",
+    title: "Welcome to Spell Forge",
     body: (
       <>
         In this world, magic is <strong className="text-ink">drawn, not spoken</strong>. Every spell
@@ -32,7 +32,7 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
       </>
     ),
     points: [
-      { icon: <BookOpen className={iconClass} aria-hidden="true" />, text: "Study 60 canon symbols" },
+      { icon: <BookOpen className={iconClass} aria-hidden="true" />, text: "Explore 60 symbols" },
       { icon: <PenTool className={iconClass} aria-hidden="true" />, text: "Compose your own seals" },
       { icon: <ScanLine className={iconClass} aria-hidden="true" />, text: "Let the atelier read your hand" },
     ],
@@ -41,7 +41,7 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: "library",
     eyebrow: "The Library",
-    title: "A catalogue of every symbol",
+    title: "Your symbol library",
     body: (
       <>
         Browse <strong className="text-ink">35 signs</strong> and{" "}
@@ -109,18 +109,18 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
   },
   {
     id: "begin",
-    eyebrow: "Your bench is ready",
-    title: "Begin your study",
+    eyebrow: "The arena",
+    title: "Bind a battle grimoire",
     body: (
       <>
-        That is the whole atelier. Wander the library when you want to learn, step into the workshop
-        when you want to make. You can reopen this guide any time from the{" "}
-        <strong className="text-ink">spellbook</strong> button.
+        Open Arena and choose a spell. Trace its outer ring to bind it to a page.
+        Neater rings make spells stronger. Spend up to 100 ink, then duel the rival
+        with the pages you prepared.
       </>
     ),
     points: [
-      { icon: <BookOpen className={iconClass} aria-hidden="true" />, text: "Start in the Library" },
-      { icon: <PenTool className={iconClass} aria-hidden="true" />, text: "Or open the Workshop" },
+      { icon: <BookOpen className={iconClass} aria-hidden="true" />, text: "Flip pages with Q and E" },
+      { icon: <Wand2 className={iconClass} aria-hidden="true" />, text: "Aim with your pointer and click to cast" },
     ],
     art: <MagicCircle className="h-52 w-52 text-[var(--color-gold)] sm:h-72 sm:w-72" />,
   },

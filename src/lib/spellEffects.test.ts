@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { demoSpells } from "@/data/demoSpells";
+import { createPreparedSpell } from "@/lib/grimoireStorage";
 import { getScaledSpellStats } from "@/lib/spellEffects";
 
 function spell(id: string) {
@@ -7,6 +8,37 @@ function spell(id: string) {
 }
 
 describe("getScaledSpellStats", () => {
+  it.each(demoSpells)("matches the prepared power and scaling flags for $id", (definition) => {
+    for (const quality of [0, 0.5, 0.81361, 1]) {
+      const page = createPreparedSpell(definition, quality);
+      const stats = getScaledSpellStats(definition, quality);
+      expect(stats.damage).toBe(
+        definition.qualityScaling.damage ? page.expectedPower : 0,
+      );
+    }
+
+    const low = getScaledSpellStats(definition, 0);
+    const high = getScaledSpellStats(definition, 1);
+    for (const stat of ["damage", "size", "speed", "duration", "push", "height"] as const) {
+      if (definition.qualityScaling[stat]) {
+        expect(high[stat], stat).toBeGreaterThan(low[stat]);
+      } else {
+        expect(high[stat], stat).toBe(low[stat]);
+      }
+    }
+  });
+
+  it("uses the same bounded quality for preparation and combat", () => {
+    for (const [input, quality] of [[NaN, 0], [-2, 0], [2, 1], [0.81361, 0.814]]) {
+      const definition = spell("flame_shot");
+      const page = createPreparedSpell(definition, input);
+      expect(page.preparedQuality).toBe(quality);
+      expect(getScaledSpellStats(definition, input)).toEqual(
+        getScaledSpellStats(definition, page.preparedQuality),
+      );
+    }
+  });
+
   it("makes high-quality flame shots stronger, larger, and slightly faster", () => {
     const rough = getScaledSpellStats(spell("flame_shot"), 0.6);
     const precise = getScaledSpellStats(spell("flame_shot"), 1);

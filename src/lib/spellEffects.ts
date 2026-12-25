@@ -13,18 +13,38 @@ export type ScaledSpellStats = {
   moveBoost: number;
 };
 
-function clamp(value: number, minimum = 0, maximum = 1) {
-  return Math.min(maximum, Math.max(minimum, value));
+function scaleQuality(quality: number) {
+  const preparedQuality = Number.isFinite(quality)
+    ? Number(Math.min(1, Math.max(0, quality)).toFixed(3))
+    : 0;
+  return {
+    preparedQuality,
+    qualityMultiplier: Number((0.65 + preparedQuality * 0.65).toFixed(3)),
+  };
+}
+
+export function qualityMultiplier(quality: number) {
+  return scaleQuality(quality).qualityMultiplier;
+}
+
+export function getSpellPower(spell: DemoSpell, quality: number) {
+  const scale = scaleQuality(quality);
+  return {
+    ...scale,
+    expectedPower: Number((spell.basePower * scale.qualityMultiplier).toFixed(2)),
+  };
 }
 
 export function getScaledSpellStats(
   spell: DemoSpell,
   preparedQuality: number,
 ): ScaledSpellStats {
-  const quality = clamp(preparedQuality);
-  const powerScale = 0.75 + quality * 0.55;
+  const { preparedQuality: quality, expectedPower } = getSpellPower(
+    spell,
+    preparedQuality,
+  );
   const defaults: ScaledSpellStats = {
-    damage: spell.qualityScaling.damage ? spell.basePower * powerScale : 0,
+    damage: spell.qualityScaling.damage ? expectedPower : 0,
     size: spell.qualityScaling.size ? 14 + quality * 13 : 14,
     speed: spell.qualityScaling.speed ? 430 + quality * 90 : 440,
     push: spell.qualityScaling.push ? 220 + quality * 240 : 0,
@@ -40,7 +60,6 @@ export function getScaledSpellStats(
     case "watershot":
       return {
         ...defaults,
-        damage: spell.basePower * (0.85 + quality * 0.25),
         size: 16 + quality * 14,
         speed: 410,
       };
@@ -61,7 +80,6 @@ export function getScaledSpellStats(
     case "sand_cage":
       return {
         ...defaults,
-        damage: spell.basePower * (0.55 + quality * 0.45),
         duration: 2.8 + quality * 3.5,
         radius: 72 + quality * 56,
         slow: 0.38 + quality * 0.38,
@@ -76,23 +94,20 @@ export function getScaledSpellStats(
     case "light_beam":
       return {
         ...defaults,
-        damage: spell.basePower * powerScale,
         size: 5 + quality * 8,
         radius: 650 + quality * 260,
       };
     case "pyreball":
       return {
         ...defaults,
-        damage: spell.basePower * powerScale,
         size: 24 + quality * 18,
         speed: 245 + quality * 45,
         push: 330 + quality * 250,
         radius: 78 + quality * 72,
       };
-    default:
+    case "flame_shot":
       return {
         ...defaults,
-        damage: spell.basePower * powerScale,
         size: 13 + quality * 12,
         speed: 455 + quality * 85,
       };
