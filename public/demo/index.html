@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/demo/">
+<title>Spell Forge | Playthrough &amp; Screenshots</title>
+<meta name="description" content="Watch a hand-drawn Fire sigil take shape in Spell Forge, then prepare a grimoire and duel the Rival Scribe in Ink Grimoire Arena.">
+<meta property="og:title" content="Spell Forge | From sketch to duel">
+<meta property="og:description" content="Watch the 49-second playthrough and explore ten screenshots from the workshop and arena.">
+<meta property="og:image" content="https://witch-hat-tool.vercel.app/demo/preview.jpg">
+<meta property="og:url" content="https://witch-hat-tool.vercel.app/demo">
+<link rel="icon" href="/icon.png">
+<style>
+* { box-sizing: border-box }
+body { margin:0; color:#f9f1df; background:#171825; font: 16px/1.55 system-ui,sans-serif }
+main { width:min(1160px,92%); margin:auto; padding:40px 0 80px }
+header,nav { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px }
+header { margin-bottom:24px }
+.label { color:#efc987; font-size:11px; font-weight:650; letter-spacing:.2em; text-transform:uppercase }
+h1,h2 { font:normal clamp(36px,5vw,68px)/1.2 Georgia,serif; margin:6px 0 }
+h2 { font-size:32px; margin:48px 0 18px }
+a,button { color:inherit; text-decoration:none; font:inherit }
+nav { justify-content:flex-start; margin-top:12px }
+nav a,button,header a { border:1px solid #665c4e; padding:9px 15px; border-radius:6px; background:none; cursor:pointer; font-size:14px }
+a:hover,button:hover { color:#ffdb94; border-color:#ffdb94 }
+video,img { display:block; width:100%; aspect-ratio:16/9; border-radius:8px; background:#0e0f19 }
+video { max-height:72vh }
+nav a:first-of-type { margin-left:auto }
+p,figcaption { color:#c5bfd2; font-size:14px }
+section { display:grid; grid-template-columns:1fr 1fr; gap:24px }
+figure { margin:0 }
+figcaption { padding:10px 0 }
+b { color:#edc988; font-weight:500; margin-right:10px; font-variant-numeric:tabular-nums }
+@media(max-width:760px){section { grid-template-columns:1fr } nav a:first-of-type { margin-left:0 }}
+</style>
+</head>
+<body>
+<main>
+<header><div><div class="label">From sketch to duel &nbsp; / &nbsp; 49 seconds</div><h1>Spell Forge</h1></div>
+<a href="/" target="_blank" rel="noopener">Play Spell Forge &#8599;</a></header>
+<video controls playsinline preload="metadata" poster="screenshots/01-symbol-library.png" src="spell-forge-playthrough.mp4" aria-label="Symbol library, workshop, preparation and arena duel"></video>
+<nav aria-label="Jump to chapter">
+<button data-start="0"><b>00:00</b>Library</button>
+<button data-start="5.27"><b>00:05</b>Workshop</button>
+<button data-start="20.57"><b>00:21</b>Preparation</button>
+<button data-start="36.24"><b>00:36</b>Duel</button>
+<a href="spell-forge-playthrough.mp4" download>Download MP4</a>
+</nav>
+<p>Two standalone clips &nbsp; / &nbsp; <a href="spell-forge.mp4"><u>Spell Forge</u></a> &nbsp;&middot;&nbsp; <a href="ink-grimoire-arena.mp4"><u>Ink Grimoire Arena</u></a></p>
+<h2>Screenshots</h2>
+<p><a href="contact-sheet.jpg"><u>View all ten together</u></a> &nbsp;&middot;&nbsp; <a href="preview.jpg"><u>Four-image preview</u></a></p>
+<section aria-label="Screenshots"></section>
+</main>
+<script>
+const video = document.querySelector('video');
+document.querySelectorAll('[data-start]').forEach(button => button.onclick = () => {
+  video.currentTime = Number(button.dataset.start);
+  video.play();
+});
+const images = [
+  ['symbol-library', 'Symbol Library'],['fire-sigil', 'Fire sigil and related spells'],
+  ['workshop-matches', 'Freehand drawing and live matches'],['workshop-inspector', 'Sealed circle and inspector'],
+  ['ring-quality', 'Flame Shot ring quality'],['spell-preparation', 'Preparing the fourth page'],
+  ['flame-shot', 'Opening shot'],['wind-wall', 'Watershot and Wind Wall'],
+  ['light-beam', 'Light Beam'],['victory', 'Victory']
+];
+images.forEach(([file,title],index) => {
+  const n = String(index+1).padStart(2,'0');
+  const url='screenshots/'+n+'-'+file+'.png';
+  document.querySelector('section').insertAdjacentHTML('beforeend','<figure><a target="_blank" rel="noopener" href="'+url+'"><img loading="lazy" src="'+url+'" alt="'+title+'"><figcaption><b>'+n+'</b>'+title+' &#8599;</figcaption></a></figure>');
+});
+</script>
+</body>
+</html>

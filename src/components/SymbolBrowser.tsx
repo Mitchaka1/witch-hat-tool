@@ -249,6 +249,9 @@ export default function SymbolBrowser() {
         )}
         <footer className={css.footer}>
           <span>Spell Forge is an unofficial fan project.</span>
+          <a href="/demo" target="_blank" rel="noopener">
+            Watch the playthrough <ArrowUpRight size={14} />
+          </a>
           <a href="https://witchhatatelier.telepedia.net/wiki/Signs_Explained" target="_blank" rel="noreferrer">
             Source: Witch Hat Atelier Wiki <ArrowUpRight size={14} />
           </a>

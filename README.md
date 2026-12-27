@@ -1,5 +1,7 @@
 # Spell Forge
 
+[Play Spell Forge](https://witch-hat-tool.vercel.app/) · [Watch the 49-second playthrough and browse screenshots](https://witch-hat-tool.vercel.app/demo)
+
 An interactive study of drawing as a game mechanic. Explore a symbol, sketch it on a canvas, then prepare a limited-ink spellbook and fight a real-time duel. Built with Next.js, React, TypeScript and Canvas 2D.
 
 ![Spell Forge symbol library](docs/library.webp)
