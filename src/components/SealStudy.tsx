@@ -2,78 +2,126 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown, Feather, RotateCcw, Sparkle } from "lucide-react";
 import { demoSpellById, type DemoSpell } from "@/data/demoSpells";
 import { lessons } from "@/data/sealLessons";
-import { qualityLabel, type CircleQualityResult } from "@/lib/circleQuality";
+import { ASSISTED_RING, qualityLabel, type CircleQualityResult } from "@/lib/circleQuality";
 import { INK_BUDGET, spentPreparationInk } from "@/lib/grimoireStorage";
 import { recordLesson } from "@/lib/lessonProgress";
+import { readLessonBookmark, saveLessonBookmark, type LessonBookmark } from "@/lib/lessonBookmark";
 import { useGrimoire } from "@/lib/useGrimoire";
 import GrimoirePreview from "./GrimoirePreview";
 import SpellSealPreview, { SpellMark } from "./SpellSealPreview";
 import SpellTraceCanvas from "./SpellTraceCanvas";
+import SpellExport from "./SpellExport";
 import MarkPractice from "./MarkPractice";
 import css from "./SealStudy.module.css";
 
-function RingLesson({ spell, draft }: { spell: DemoSpell; draft: ReturnType<typeof useGrimoire> }) {
-  const [quality, setQuality] = useState<CircleQualityResult | null>(null);
+function RingLesson({ spell, draft, progress }: {
+  spell: DemoSpell;
+  draft: ReturnType<typeof useGrimoire>;
+  progress: LessonBookmark;
+}) {
+  const [quality, setQuality] = useState<Pick<CircleQualityResult, "score" | "acceptable"> | null>(() =>
+    progress.ring === "assisted" ? ASSISTED_RING :
+      progress.ring !== undefined ? { score: progress.ring, acceptable: true } : null);
   const [attempt, setAttempt] = useState(0);
   const affordable = INK_BUDGET - spentPreparationInk(draft.prepared) >= spell.preparationInkCost;
   const [bound, setBound] = useState(false);
   const saving = useRef(false);
+  const feedback = useRef<HTMLDivElement>(null);
+  const openBook = useRef<HTMLAnchorElement>(null);
+  const design = useRef<HTMLDivElement>(null);
   const href = "/prepare?spell=" + spell.id;
+
+  useEffect(() => {
+    if (bound) openBook.current?.focus();
+  }, [bound]);
+
+  function grade(result: CircleQualityResult | null) {
+    if (quality?.acceptable) return;
+    if (result === ASSISTED_RING) setAttempt(attempt + 1);
+    setQuality(result);
+    if (result?.acceptable) {
+      recordLesson(spell.id);
+      saveLessonBookmark(spell.id, {
+        step: progress.step, ring: result === ASSISTED_RING ? "assisted" : result.score,
+      });
+    }
+  }
+
+  function redraw() {
+    setQuality(null);
+    setAttempt(attempt + 1);
+    saveLessonBookmark(spell.id, { step: progress.step });
+    feedback.current?.focus();
+  }
 
   function bind() {
     if (!quality?.acceptable || saving.current) return;
     if (draft.bind(spell, quality.score)) {
       saving.current = true;
+      saveLessonBookmark(spell.id, null);
       setBound(true);
     }
   }
 
   return (
     <>
-      {bound ? (
-        <SpellSealPreview spell={spell} className={css.surface} />
-      ) : (
-        <SpellTraceCanvas key={attempt} spell={spell} className={css.surface}
-          onQualityChange={(result) => {
-            setQuality(result);
-            if (result?.acceptable) recordLesson(spell.id);
-          }} />
-      )}
-      <div className={css.feedback} id="trace-feedback" role="status">
-        {quality?.acceptable && <b>Lesson complete</b>}
+      <div ref={design} className={css.surface} data-sealed={!!quality?.acceptable}
+        style={{ color: spell.accent }}>
+        {bound ? (
+          <SpellSealPreview spell={spell} className="w-full" />
+        ) : (
+          <SpellTraceCanvas key={attempt} spell={spell} className="w-full"
+            locked={!!quality?.acceptable} onQualityChange={grade} />
+        )}
+      </div>
+      <div className={css.feedback} id="trace-feedback" role="status" ref={feedback} tabIndex={-1}>
+        {quality?.acceptable && <b className={css.success}><Sparkle aria-hidden />Lesson complete</b>}
         {bound && <b>Page bound!</b>}
         {bound && draft.storageError ? "Temporary page. Open your grimoire before reloading."
-          : !quality ? "Trace the dashed ring once. End where you began."
-          : quality.acceptable ? qualityLabel(quality.score) + " · " + Math.round(quality.score * 100) + "% ring quality"
-          : quality.closure < 0.42 ? "Close the gap between your first and last strokes."
-          : "Follow the whole ring once, without doubling back."}
+          : !quality ? "Trace the dashed ring in one stroke. End where you began."
+          : quality.acceptable ? (quality === ASSISTED_RING ? "Assisted" : qualityLabel(quality.score)) +
+            " · " + Math.round(quality.score * 100) + "% ring quality"
+          : "Redraw the whole ring in ONE stroke. End where you began."}
       </div>
-      <div className={css.practice}>
-        {!bound && <span>Practice is free. Only binding spends ink.</span>}
-        {quality?.acceptable && <Link href="/journal">Back to journal</Link>}
+      <div className={css.actions}>
+        {bound ? (
+          <Link ref={openBook} className={css.primary} href={href}>Open grimoire <ArrowRight /></Link>
+        ) : (
+          <>
+            <button type="button" title="Clear ring" disabled={!quality} onClick={redraw}>
+              <RotateCcw /> Redraw
+            </button>
+            <button type="button" className={css.primary} onClick={bind} disabled={!draft.restored || !affordable || !quality?.acceptable}>
+              <BookOpen /> Bind to grimoire · {spell.preparationInkCost} ink
+            </button>
+          </>
+        )}
       </div>
+      {!quality?.acceptable && (
+        <div className={css.assistance}>
+          <button type="button" onClick={() => { grade(ASSISTED_RING); feedback.current?.focus(); }}>
+            <Sparkle /> Assist: close ring · {ASSISTED_RING.score * 100}% quality
+          </button>
+        </div>
+      )}
       {!bound && !affordable && (
         <details className="w-full max-w-md text-left">
           <summary className="cursor-pointer text-center text-[#903d25]">Low ink for binding. Remove a page to recover ink.</summary>
           <GrimoirePreview prepared={draft.prepared} onRemove={draft.remove} />
         </details>
       )}
-      <div className={css.actions}>
-        {bound ? (
-          <Link className={css.primary} href={href}>Open grimoire <ArrowRight /></Link>
-        ) : (
-          <>
-            <button type="button" title="Clear ring" aria-label="Clear ring" disabled={!quality}
-              onClick={() => { setQuality(null); setAttempt(attempt + 1); }}><RotateCcw /></button>
-            <button type="button" className={css.primary} onClick={bind} disabled={!draft.restored || !affordable || !quality?.acceptable}>
-              <BookOpen /> Bind to grimoire · {spell.preparationInkCost} ink
-            </button>
-          </>
-        )}
+      <div className={css.practice}>
+        {!bound && <span>Practice is free. Only binding spends ink.</span>}
+        {quality?.acceptable && <SpellExport name={spell.name} capture={async () => {
+          const seal = design.current!.querySelector("svg")!;
+          const { captureSeal } = await import("./captureSeal");
+          return captureSeal(seal);
+        }} />}
+        {quality?.acceptable && <Link href="/journal">Back to journal</Link>}
       </div>
     </>
   );
@@ -107,14 +155,39 @@ function BalanceExperiment() {
 export default function SealStudy({ spell }: { spell: DemoSpell }) {
   const router = useRouter();
   const draft = useGrimoire();
-  const [step, setStep] = useState(0);
+  const [progress, setProgress] = useState<LessonBookmark>({ step: 0 });
+  const [bookmark, setBookmark] = useState<LessonBookmark | null>(null);
+  const { step } = progress;
   const [round, setRound] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
   const lesson = lessons[spell.id];
   const next = demoSpellById.get(lesson.compare)!;
   const marks = spell.libraryComponents.filter((part) => part.id !== "region");
   const current = marks.at(step);
   const placed = marks.slice(0, step).map((mark) => mark.id);
   const steps = [...marks.map((m) => m.name), "Ring"];
+
+  useEffect(() => {
+    if (step || round) {
+      heading.current?.focus();
+      return;
+    }
+    const timer = window.setTimeout(() => setBookmark(readLessonBookmark(spell.id, marks.length)), 0);
+    return () => window.clearTimeout(timer);
+  }, [spell.id, marks.length, round, step]);
+
+  function restart() {
+    saveLessonBookmark(spell.id, null);
+    setBookmark(null);
+    setProgress({ step: 0 });
+    setRound(round + 1);
+  }
+
+  function placeMark() {
+    const nextStep = { step: step + 1 };
+    saveLessonBookmark(spell.id, nextStep);
+    setProgress(nextStep);
+  }
 
   return (
     <main className={css.study}>
@@ -136,17 +209,34 @@ export default function SealStudy({ spell }: { spell: DemoSpell }) {
       </div>
       <div className={css.book}>
         <section className={css.desk + " paper-grain"} aria-label="Drawing lesson" key={round}>
-          <ol className={css.steps}>
-            {steps.map((label, i) => (
-              <li key={label} aria-current={step === i ? "step" : undefined}>
-                <span>{i < step ? <Check size={14} /> : i + 1}</span>{label}
-              </li>
-            ))}
-          </ol>
-          <h2 aria-live="polite">{current ? "Trace the " + current.name + " " + current.kind : "Close the ring"}</h2>
-          {current ? (
-            <MarkPractice key={current.id} mark={current} onAccept={() => setStep(step + 1)} />
-          ) : <RingLesson spell={spell} draft={draft} />}
+          {bookmark ? (
+            <div className={css.bookmark}>
+              <BookOpen size={34} aria-hidden />
+              <h2>Resume {spell.name}?</h2>
+              <p>{bookmark.ring !== undefined
+                ? "Your ring is complete and ready to bind."
+                : "Step " + (bookmark.step + 1) + " of " + steps.length + ": " + steps[bookmark.step]}</p>
+              <div className={css.actions}>
+                <button type="button" onClick={restart}>Discard progress</button>
+                <button type="button" className={css.primary}
+                  onClick={() => { setProgress(bookmark); setBookmark(null); }}>Resume lesson <ArrowRight /></button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <ol className={css.steps}>
+                {steps.map((label, i) => (
+                  <li key={label} aria-current={step === i ? "step" : undefined}>
+                    <span>{i < step ? <Check size={14} aria-label="Placed" /> : i + 1}</span>{label}
+                  </li>
+                ))}
+              </ol>
+              <h2 ref={heading} tabIndex={-1}>{current ? "Trace the " + current.name + " " + current.kind : "Close the ring"}</h2>
+              {current ? (
+                <MarkPractice key={current.id} mark={current} onAccept={placeMark} />
+              ) : <RingLesson spell={spell} draft={draft} progress={progress} />}
+            </>
+          )}
         </section>
 
         <aside className={css.notes}>
@@ -189,7 +279,7 @@ export default function SealStudy({ spell }: { spell: DemoSpell }) {
         </aside>
       </div>
       <div className={css.bottom}>
-        <button type="button" onClick={() => { setStep(0); setRound(round + 1); }}><RotateCcw /> Restart lesson</button>
+        <button type="button" onClick={restart}><RotateCcw /> Restart lesson</button>
         <Link href="/journal"><Feather /> Field journal</Link>
         <Link href={"/study?spell=" + next.id}>Compare: {next.name} <ArrowRight /></Link>
       </div>

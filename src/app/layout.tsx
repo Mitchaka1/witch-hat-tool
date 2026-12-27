@@ -24,10 +24,21 @@ const garamond = localFont({
   variable: "--font-garamond",
 });
 
+const preview = {
+  url: "/demo/preview.jpg",
+  width: 1176,
+  height: 672,
+  alt: "Spell Forge: the symbol library, a hand-drawn Fire sigil, a grimoire page and an ink duel.",
+};
+
 export const metadata: Metadata = {
+  metadataBase: new URL("https://witch-hat-tool.vercel.app"),
   title: "Spell Forge | Witch Hat Atelier fan game",
   description:
-    "An unofficial Witch Hat Atelier fan game. Explore 60 symbols, trace seals in guided lessons and take your grimoire into a duel.",
+    "Trace a seal, bind it in your grimoire and duel a rival. Explore 60 signs and sigils in this unofficial Witch Hat Atelier fan game.",
+  // Let each route supply its own title and description for both cards.
+  openGraph: { type: "website", siteName: "Spell Forge", images: [preview] },
+  twitter: { card: "summary_large_image", images: [preview] },
 };
 
 export default function RootLayout({

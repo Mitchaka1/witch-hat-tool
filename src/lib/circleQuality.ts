@@ -10,6 +10,9 @@ export type CircleQualityResult = {
 };
 
 const ACCEPTABLE_SCORE = 0.58;
+export const ASSISTED_RING: CircleQualityResult = {
+  score: 0.6, acceptable: true, closure: 1, coverage: 1, roundness: 1,
+};
 const TURN = Math.PI * 2;
 const INTERVALS = 128;
 const empty = { score: 0, acceptable: false, roundness: 0, closure: 0, coverage: 0 };

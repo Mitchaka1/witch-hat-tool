@@ -107,6 +107,30 @@ describe("preparing spells", () => {
     expect(screen.getByLabelText("Trace the outer ring for Watershot Seal")).toBeVisible();
   });
 
+  it("keeps an accepted ring until the player asks to redraw it", async () => {
+    render(<SpellPreparationScreen />);
+    trace();
+    await waitFor(() => expect(bind()).toBeEnabled());
+    trace(20);
+    expect(bind()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Redraw" }));
+    expect(bind()).toBeDisabled();
+  });
+
+  it("offers all spells and assisted binding with regular ink costs", async () => {
+    render(<SpellPreparationScreen />);
+    const picker = screen.getByRole("combobox", { name: "Choose a spell" });
+    await waitFor(() => expect(picker).toBeEnabled());
+    expect(screen.getAllByRole("option")).toHaveLength(8);
+    fireEvent.change(picker, { target: { value: "sylph_shoes" } });
+    fireEvent.click(screen.getByRole("button", { name: /Assist ring/ }));
+    expect(loadGrimoire()).toEqual([]);
+    fireEvent.click(bind());
+    expect(loadGrimoire()).toMatchObject([{ spellId: "sylph_shoes", preparedQuality: 0.6, preparationInkCost: 18 }]);
+    expect(screen.getByText(/Support spells only/)).toBeVisible();
+    expect(enter()).toBeEnabled();
+  });
+
   it("respects the remaining ink when opening an expensive recipe directly", async () => {
     saveGrimoire(Array.from({ length: 3 }, (_, i) =>
       createPreparedSpell(demoSpells[4], 0.9, { id: String(i) }),

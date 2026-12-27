@@ -1,14 +1,25 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { StrictMode } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import DrawPage from "@/app/draw/page";
+import { workshopDraftKey } from "@/lib/workshopDraft";
 import DrawingIdentifier from "./DrawingIdentifier";
 
 const decoded = new Set<string>();
+let captured: HTMLCanvasElement | undefined;
+
+// Exercise the Workshop capture contract independently of the export card.
+vi.mock("./SpellExport", () => ({
+  default: ({ disabled, capture }: { disabled: boolean; capture: () => HTMLCanvasElement }) => (
+    <button disabled={disabled} onClick={() => { captured = capture(); }}>Export spell</button>
+  ),
+}));
 
 beforeEach(() => {
+  localStorage.clear();
+  captured = undefined;
   decoded.clear();
   vi.stubGlobal("PointerEvent", MouseEvent);
   vi.stubGlobal("Image", class {
@@ -30,6 +41,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -42,6 +54,19 @@ async function readyCanvas() {
   const canvas = screen.getByLabelText("Drawing canvas") as HTMLCanvasElement;
   vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 512, 512));
   return canvas;
+}
+
+function draw(canvas: HTMLElement, points: { clientX: number; clientY: number }[]) {
+  fireEvent.pointerDown(canvas, points[0]);
+  for (const point of points.slice(1, -1)) fireEvent.pointerMove(canvas, point);
+  fireEvent.pointerUp(canvas, points.at(-1));
+}
+
+function loop(degrees: number) {
+  return Array.from({ length: 49 }, (_, i) => {
+    const angle = Math.PI * degrees * i / (180 * 48);
+    return { clientX: 256 + 210 * Math.cos(angle), clientY: 256 + 210 * Math.sin(angle) };
+  });
 }
 
 test.each([
@@ -186,4 +211,155 @@ test("symmetric matches prefer upright and old scores disappear before a new str
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
   expect(read).not.toHaveBeenCalled();
   fireEvent.pointerCancel(canvas);
+});
+
+test("saves only committed art; a linked guide never replaces the main sketch", async () => {
+  const first = render(<StrictMode><DrawingIdentifier /></StrictMode>);
+  const canvas = screen.getByLabelText("Drawing canvas");
+  vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 512, 512));
+  draw(canvas, loop(360));
+  await waitFor(() => expect(localStorage.getItem(workshopDraftKey)).not.toBeNull());
+  const saved = localStorage.getItem(workshopDraftKey)!;
+  expect(JSON.parse(saved).circles).toHaveLength(1);
+  fireEvent.click(button("Eraser"));
+  fireEvent.pointerDown(canvas, loop(360)[0]);
+  expect(localStorage.getItem(workshopDraftKey)).toBe(saved);
+  fireEvent.pointerCancel(canvas);
+  first.unmount();
+
+  const linked = render(<DrawingIdentifier initialPractice="sigil-fire" />);
+  expect(screen.getByAltText("Trace Fire")).toBeVisible();
+  expect(screen.queryByText("Restore draft")).toBeNull();
+  const practice = screen.getByLabelText("Drawing canvas");
+  vi.spyOn(practice, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 512, 512));
+  draw(practice, loop(350));
+  expect(screen.queryByText(/Almost a ring/)).toBeNull();
+  fireEvent.click(button("Hide guide"));
+  await waitFor(() => expect(localStorage.getItem(workshopDraftKey + ":sigil-fire")).toContain('"guideVisible":false'));
+  expect(localStorage.getItem(workshopDraftKey)).toBe(saved);
+  linked.unmount();
+
+  const revisit = render(<DrawingIdentifier initialPractice="sigil-fire" />);
+  await waitFor(() => expect(button("Restore draft")).toBeEnabled(), { timeout: 4000 });
+  fireEvent.click(button("Restore draft"));
+  expect(button("Show guide")).toBeEnabled();
+  expect(button("Clear canvas")).toBeEnabled();
+  revisit.unmount();
+
+  const main = render(<DrawingIdentifier />);
+  await waitFor(() => expect(button("Pen")).toBeDisabled());
+  expect(localStorage.getItem(workshopDraftKey)).toBe(saved);
+  await waitFor(() => expect(button("Restore draft")).toBeEnabled(), { timeout: 4000 });
+  fireEvent.click(button("Restore draft"));
+  expect(button("Clear canvas")).toBeEnabled();
+  expect(button("Undo")).toBeDisabled();
+  expect(JSON.parse(localStorage.getItem(workshopDraftKey)!).circles).toHaveLength(1);
+  main.unmount();
+  render(<DrawingIdentifier />);
+  fireEvent.click(await screen.findByRole("button", { name: "Discard draft" }));
+  await waitFor(() => expect(localStorage.getItem(workshopDraftKey)).toBeNull());
+  expect(button("Clear canvas")).toBeDisabled();
+  expect(localStorage.getItem(workshopDraftKey + ":sigil-fire")).not.toBeNull();
+});
+
+test("a corrupt draft can be discarded, and unavailable storage never blocks drawing", async () => {
+  localStorage.setItem(workshopDraftKey, "{");
+  render(<DrawingIdentifier />);
+  await waitFor(() => expect(button("Restore draft")).toBeEnabled(), { timeout: 4000 });
+  fireEvent.click(button("Restore draft"));
+  expect(screen.getByText(/Could not restore/)).toBeVisible();
+  expect(localStorage.getItem(workshopDraftKey)).toBe("{");
+  fireEvent.click(button("Discard draft"));
+  await waitFor(() => expect(localStorage.getItem(workshopDraftKey)).toBeNull());
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("quota"); });
+  const canvas = screen.getByLabelText("Drawing canvas");
+  vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 512, 512));
+  draw(canvas, loop(360));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Draft not saved");
+  expect(button("Export spell")).toBeEnabled();
+});
+
+test("a stale tab cannot overwrite or delete a newer draft", async () => {
+  const canvas = await readyCanvas();
+  draw(canvas, loop(360));
+  await waitFor(() => expect(localStorage.getItem(workshopDraftKey)).not.toBeNull());
+  localStorage.setItem(workshopDraftKey, "other tab");
+  fireEvent.click(button("Clear canvas"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/another tab/);
+  expect(localStorage.getItem(workshopDraftKey)).toBe("other tab");
+});
+
+test("undo after snapping restores practice, including a deliberately hidden guide", async () => {
+  const context = document.createElement("canvas").getContext("2d")!;
+  const pixels = new Uint8ClampedArray(64 * 64 * 4);
+  for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+  vi.spyOn(context, "getImageData").mockReturnValue({ data: pixels } as ImageData);
+  const canvas = await readyCanvas();
+  fireEvent.click(button("Practice Fire sigil"));
+  fireEvent.click(button("Hide guide"));
+  draw(canvas, [{ clientX: 250, clientY: 200 }, { clientX: 270, clientY: 220 }]);
+  await screen.findByText(/Choose a match to replace/, {}, { timeout: 6000 });
+  fireEvent.click(screen.getByText("Fire"));
+  expect(screen.queryByRole("button", { name: "End practice" })).toBeNull();
+  fireEvent.click(button("Undo"));
+  expect(button("Show guide")).toBeVisible();
+  fireEvent.click(button("Show guide"));
+  expect(screen.getByAltText("Trace Fire")).toBeVisible();
+  expect(screen.queryByText(/Almost a ring/)).toBeNull();
+});
+
+test("an open arc and a patched gap get recovery guidance, not a seal", async () => {
+  const canvas = await readyCanvas();
+  const arc = loop(350);
+  draw(canvas, arc);
+  expect(screen.getByRole("status")).toHaveTextContent(/Almost a ring.*Undo/);
+  draw(canvas, [arc.at(-1)!, arc[0]]);
+  expect(screen.getByRole("status")).toHaveTextContent(/patch.*Undo twice/);
+  fireEvent.click(button("Undo"));
+  expect(screen.getByRole("status")).toHaveTextContent(/Almost a ring/);
+  fireEvent.click(button("Undo"));
+  draw(canvas, loop(360));
+  expect(screen.getByRole("status")).toHaveTextContent(/Spell circle sealed/);
+});
+
+test("leaves browser zoom shortcuts and modified wheel events native", async () => {
+  const canvas = await readyCanvas();
+  for (const key of ["+", "=", "-", "0"]) {
+    expect(fireEvent.keyDown(window, { key, ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(window, { key, metaKey: true })).toBe(true);
+  }
+  expect(fireEvent.wheel(canvas, { ctrlKey: true, deltaY: -1, cancelable: true })).toBe(true);
+  expect(screen.getByLabelText("Canvas zoom")).toHaveValue("1");
+  fireEvent.click(button("Zoom in"));
+  expect(screen.getByLabelText("Canvas zoom")).toHaveValue("1.1");
+});
+
+test("captures transparent full-resolution ink, a ring and a rotated vector without chrome", async () => {
+  const canvas = await readyCanvas();
+  const ctx = canvas.getContext("2d")!;
+  expect(button("Export spell")).toBeDisabled();
+  draw(canvas, loop(360));
+  fireEvent.pointerDown(canvas, { clientX: 135, clientY: 131 });
+  expect(button("Export spell")).toBeDisabled();
+  fireEvent.pointerUp(canvas, { clientX: 182, clientY: 166 });
+  fireEvent.click(button("Symbols"));
+  fireEvent.click(button("Insert Fire sigil"));
+  fireEvent.change(screen.getByRole("slider", { name: /Rotation/ }), { target: { value: "90" } });
+  fireEvent.click(button("Zoom in"));
+  await waitFor(() => expect(button("Export spell")).toBeEnabled());
+  vi.clearAllMocks();
+  fireEvent.click(button("Export spell"));
+  expect(captured).not.toBe(canvas);
+  expect(captured).toMatchObject({ width: 2048, height: 2048 });
+  expect(canvas.getContext).toHaveBeenCalledWith("2d", { alpha: true });
+  expect(ctx.setTransform).toHaveBeenCalledWith(4, 0, 0, 4, 0, 0);
+  expect(ctx.moveTo).toHaveBeenCalledWith(135, 131);
+  expect(ctx.stroke).toHaveBeenCalledTimes(2);
+  expect(ctx.strokeStyle).toBe("#181826");
+  expect(ctx.shadowBlur).toBe(0);
+  expect(ctx.rotate).toHaveBeenCalledWith(Math.PI / 2);
+  expect(ctx.drawImage).toHaveBeenCalledTimes(1);
+  expect(ctx.fillRect).not.toHaveBeenCalled();
+  expect(ctx.arc).not.toHaveBeenCalled();
+  expect(ctx.strokeRect).not.toHaveBeenCalled();
 });

@@ -81,7 +81,8 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
       <>
         Open the workshop to ink magic circles freehand, then drop signs and sigils inside them. The
         atelier tracks each ring and component — rotate, resize and nest them just like a witch laying
-        out a spell.
+        out a spell. Export a keepsake or transparent ink from the Workshop. For battle, bind
+        a known spell in Lessons or Arena.
       </>
     ),
     points: [
@@ -114,13 +115,14 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     body: (
       <>
         Open Arena and choose a spell. Trace its outer ring to bind it to a page.
-        Neater rings make spells stronger. Spend up to 100 ink, then duel the rival
+        Trace in one stroke or choose Assist ring. Neater rings make spells stronger.
+        Spend up to 100 ink, then duel the rival
         with the pages you prepared.
       </>
     ),
     points: [
-      { icon: <BookOpen className={iconClass} aria-hidden="true" />, text: "Flip pages with Q and E" },
-      { icon: <Wand2 className={iconClass} aria-hidden="true" />, text: "Aim with your pointer and click to cast" },
+      { icon: <BookOpen className={iconClass} aria-hidden="true" />, text: "Tap a page or use Q and E to switch spells" },
+      { icon: <Wand2 className={iconClass} aria-hidden="true" />, text: "Tap or click to aim. Cast or F auto-aims. Hold Ink or G for free shots." },
     ],
     art: <MagicCircle className="h-52 w-52 text-[var(--color-gold)] sm:h-72 sm:w-72" />,
   },

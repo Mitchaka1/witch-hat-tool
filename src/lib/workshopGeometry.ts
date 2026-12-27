@@ -55,7 +55,27 @@ export function fitWorkshopRing(stroke: Stroke, lineWidth: number) {
   // The Workshop keeps the original ink, so the round end caps must meet.
   const gap = Math.hypot(first.x - last.x, first.y - last.y);
   const closed = quality.acceptable && gap <= Math.min(lineWidth, radius * 0.32);
-  return { center, radius, perfection: quality.score, closed, sealed: closed };
+  const almostClosed = !closed && quality.coverage >= 0.8 && quality.roundness >= 0.4 &&
+    gap > Math.min(lineWidth, radius * 0.32) && gap <= radius * 1.2;
+  return { center, radius, perfection: quality.score, closed, sealed: closed, almostClosed };
+}
+
+// A second stroke across the gap looks closed, but the seal requires one pass.
+export function ringRecovery(marks: readonly Mark[], lineWidth: number, minRadius: number) {
+  const last = marks.at(-1);
+  if (last?.tool !== "pen" || !last.points.length) return null;
+  const fit = fitWorkshopRing(last.points, lineWidth);
+  if (fit?.almostClosed && fit.radius >= minRadius) return "open";
+
+  const previous = marks.at(-2);
+  if (previous?.tool !== "pen") return null;
+  const ring = fitWorkshopRing(previous.points, lineWidth);
+  if (!ring?.almostClosed || ring.radius < minRadius) return null;
+  const start = previous.points[0], end = previous.points.at(-1)!;
+  const near = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) <= lineWidth * 1.5;
+  const from = last.points[0], to = last.points.at(-1)!;
+  return (near(from, start) && near(to, end)) || (near(from, end) && near(to, start))
+    ? "patched" : null;
 }
 
 export function insideRing(point: Point, ring: Stroke) {

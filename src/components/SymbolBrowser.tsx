@@ -5,14 +5,16 @@ import Image from "next/image";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowUpRight, Bookmark, BookOpen, ChevronDown, ChevronLeft, ChevronRight,
-  Feather, FileText, Search, SlidersHorizontal, Sparkle, Swords, X,
+  Check, Feather, FileText, Link2, Play, Search, SlidersHorizontal, Sparkle, Swords, X,
 } from "lucide-react";
+import { libraryNotes } from "@/lib/libraryNotes";
 import { categories, library, symbolCounts, type LibraryEntry } from "@/lib/symbolLibrary";
 import css from "./Library.module.css";
 
 const storageKey = "spell-forge:bookmarks:v1";
 const sections = { all: "All symbols", sigil: "Sigils", sign: "Signs", saved: "Saved" };
 type Section = keyof typeof sections;
+type LibraryView = { section: Section; category: string; query: string; scrollY: number };
 
 // The vector scans have different amounts of unprinted space around the ink.
 const magnification: Record<string, number> = {
@@ -54,6 +56,36 @@ function BookmarkButton({ entry, saved, onToggle }: {
   );
 }
 
+function CopyLink({ entry }: { entry: LibraryEntry }) {
+  const [copied, setCopied] = useState(false);
+  const [manualLink, setManualLink] = useState("");
+
+  async function copy() {
+    // A shared card should not include the visitor's search or referral parameters.
+    const url = new URL("/", window.location.origin);
+    url.searchParams.set("symbol", entry.key);
+    try {
+      await navigator.clipboard.writeText(url.href);
+      setManualLink("");
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      setManualLink(url.href);
+    }
+  }
+
+  return manualLink ? (
+    <label className={css.manualLink}>
+      Select and copy this link
+      <input readOnly value={manualLink} onFocus={(event) => event.currentTarget.select()} />
+    </label>
+  ) : (
+    <button type="button" className={css.copy} onClick={copy} aria-live="polite">
+      {copied ? <><Check size={17} /> Link copied</> : <><Link2 size={17} /> Copy link</>}
+    </button>
+  );
+}
+
 function EntryDialog({ entry, saved, onToggle, onClose, move }: {
   entry: LibraryEntry;
   saved: boolean;
@@ -73,14 +105,17 @@ function EntryDialog({ entry, saved, onToggle, onClose, move }: {
 
   return (
     <dialog ref={panel} className={css.dialog} aria-labelledby="entry-title"
-      onCancel={onClose} onClick={(event) => { if (event.target === panel.current) onClose(); }}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === panel.current) onClose(); }}
       onKeyDown={(event) => {
+        if (event.altKey || event.metaKey || event.ctrlKey || event.target instanceof HTMLInputElement) return;
         if (event.key === "ArrowLeft") move?.(-1);
         if (event.key === "ArrowRight") move?.(1);
       }}>
       <article>
         <div className={css.actions}>
           <BookmarkButton entry={entry} saved={saved} onToggle={onToggle} />
+          <CopyLink key={entry.key} entry={entry} />
           <button type="button" onClick={onClose} aria-label="Close details"><X size={21} /></button>
         </div>
         <div className={css.preview}>
@@ -97,7 +132,7 @@ function EntryDialog({ entry, saved, onToggle, onClose, move }: {
             <Feather size={17} /> Open in Workshop
           </Link>
         ) : <p className={css.note}>Text reference only. No drawing is available.</p>}
-        <p className={css.description}>{entry.description}</p>
+        <p className={css.description}>{libraryNotes[entry.key]}</p>
         {entry.spells.length > 0 && (
           <section className={css.recipes}>
             <h3><BookOpen size={17} /> Seal lessons &amp; arena</h3>
@@ -113,14 +148,15 @@ function EntryDialog({ entry, saved, onToggle, onClose, move }: {
             ))}
           </section>
         )}
-        {entry.references.length > 0 && (
-          <details key={entry.key}>
-            <summary>Spell references ({entry.references.length})</summary>
-            <p>{entry.references.join(" · ")}</p>
-          </details>
-        )}
+        <details key={entry.key}>
+          <summary>Lore &amp; examples · Manga spoilers</summary>
+          <p>{entry.description}</p>
+          {entry.references.length > 0 && (
+            <p><strong>Spell references:</strong> {entry.references.join(" · ")}</p>
+          )}
+        </details>
         <a className={css.source} href={entry.sourceUrl} target="_blank" rel="noreferrer">
-          Witch Hat Atelier Wiki <ArrowUpRight size={14} />
+          Witch Hat Atelier Wiki · May contain manga spoilers <ArrowUpRight size={14} />
         </a>
       </article>
     </dialog>
@@ -136,6 +172,56 @@ export default function SymbolBrowser() {
   const [temporary, setTemporary] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLUListElement>(null);
+
+  useEffect(() => {
+    let frame: number;
+    function restore() {
+      if (window.location.pathname !== "/") return;
+      const key = new URLSearchParams(window.location.search).get("symbol");
+      setSelected(library.find((entry) => entry.key === key) ?? null);
+      const view: LibraryView | undefined = window.history.state?.libraryView;
+      if (!view) return;
+      setSection(view.section);
+      setCategory(view.category);
+      setQuery(view.query);
+      // The filtered grid must be laid out before restoring a position deep in the list.
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => window.scrollTo(0, view.scrollY));
+    }
+    restore();
+    window.addEventListener("popstate", restore);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("popstate", restore);
+    };
+  }, []);
+
+  function showEntry(entry: LibraryEntry) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("symbol", entry.key);
+    if (!selected) {
+      // Keep the browsing position private to this tab, including across a reload.
+      const libraryView = { section, category, query, scrollY: window.scrollY };
+      window.history.replaceState({ ...window.history.state, libraryView }, "");
+      window.history.pushState({ libraryView }, "", url);
+    } else {
+      // Paging through a book of symbols should still take just one Back to close.
+      window.history.replaceState({ libraryView: window.history.state?.libraryView }, "", url);
+    }
+    setSelected(entry);
+  }
+
+  function closeEntry() {
+    if (window.history.state?.libraryView) {
+      window.history.back();
+      return;
+    }
+    // Arriving via a shared link has no preceding Library view to go back to.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("symbol");
+    window.history.replaceState(null, "", url);
+    setSelected(null);
+  }
 
   useEffect(() => {
     function load() {
@@ -170,7 +256,7 @@ export default function SymbolBrowser() {
     } catch {
       setTemporary(true);
     }
-    if (section === "saved" && selected?.key === key) setSelected(null);
+    if (section === "saved" && selected?.key === key) closeEntry();
   }
 
   function changeSection(value: Section) {
@@ -181,9 +267,12 @@ export default function SymbolBrowser() {
   const matches = library.filter((item) =>
     section === "all" || (section === "saved" ? saved.includes(item.key) : item.kind === section),
   );
+  const term = query.trim().toLowerCase();
   const filtered = matches.filter((item) =>
-    (!category || item.category === category) && item.search.includes(query.trim().toLowerCase()),
+    (!category || item.category === category) &&
+    (item.search.includes(term) || libraryNotes[item.key]?.toLowerCase().includes(term)),
   );
+  const index = selected ? filtered.indexOf(selected) : -1;
   const counts = { ...symbolCounts, saved: saved.length };
   // CSS masks have no native lazy loading. Keep the first rows eager and
   // enable later masks shortly before they enter the viewport.
@@ -211,12 +300,13 @@ export default function SymbolBrowser() {
           sizes="(max-width: 730px) 850px, (max-width: 1160px) 970px, (max-width: 1620px) 84vw, 1360px"
           fetchPriority="high" loading="eager" />
         <div className={css.container}>
-          <div className={css.eyebrow}><Sparkle size={14} fill="currentColor" /> Witch Hat Atelier</div>
+          <div className={css.eyebrow}><Sparkle size={14} fill="currentColor" /> Witch Hat Atelier · Fan game</div>
           <h1>Symbol Library</h1>
-          <p>Trace the signs and sigils behind Coco’s magic.</p>
+          <p>Trace a seal, bind it in your grimoire and duel a rival.</p>
           <div className={css.links}>
             <Link className={css.primary} href="/study?spell=watershot"><Feather size={18} /> Draw your first spell</Link>
-            <Link className={css.secondary} href="/journal" prefetch={false}><BookOpen size={18} /> Field Journal</Link>
+            <a className={css.secondary} href="/demo"><Play size={16} fill="currentColor" /> Watch demo · 49s</a>
+            <Link className={css.journalLink} href="/journal" prefetch={false}><BookOpen size={17} /> Field Journal</Link>
           </div>
         </div>
       </section>
@@ -255,7 +345,7 @@ export default function SymbolBrowser() {
         <ul className={css.grid} ref={grid}>
           {filtered.map((entry, i) => (
             <li className={css.plate} key={entry.key} data-deferred={i >= 12 ? "" : undefined}>
-              <button className={css.study} type="button" onClick={() => setSelected(entry)}
+              <button className={css.study} type="button" onClick={() => showEntry(entry)}
                 aria-label={"Study " + entry.name + " " + entry.kind} aria-haspopup="dialog">
                 <Mark entry={entry} />
                 <span className={css.name}>{entry.name}</span>
@@ -285,13 +375,13 @@ export default function SymbolBrowser() {
             Watch the playthrough <ArrowUpRight size={14} />
           </a>
           <a href="https://witchhatatelier.telepedia.net/wiki/Signs_Explained" target="_blank" rel="noreferrer">
-            Source: Witch Hat Atelier Wiki <ArrowUpRight size={14} />
+            Witch Hat Atelier Wiki · May contain manga spoilers <ArrowUpRight size={14} />
           </a>
         </footer>
       </div>
       {selected && <EntryDialog entry={selected} saved={saved.includes(selected.key)} onToggle={() => toggle(selected.key)}
-        onClose={() => setSelected(null)} move={filtered.length > 1
-          ? (offset) => setSelected(filtered[(filtered.indexOf(selected) + offset + filtered.length) % filtered.length])
+        onClose={closeEntry} move={index >= 0 && filtered.length > 1
+          ? (offset) => showEntry(filtered[(index + offset + filtered.length) % filtered.length])
           : undefined} />}
     </main>
   );

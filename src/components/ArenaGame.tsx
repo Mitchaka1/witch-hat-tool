@@ -78,6 +78,7 @@ export default function ArenaGame() {
     })), COUNTDOWN);
     runtime.current = fresh;
     sync(fresh);
+    canvas.current?.focus({ preventScroll: true });
   };
 
   const pause = useCallback((value: boolean) => {
@@ -86,6 +87,7 @@ export default function ArenaGame() {
     resetInput();
     setPaused(game, value);
     sync(game);
+    if (!value) canvas.current?.focus({ preventScroll: true });
   }, [resetInput, sync]);
 
   useEffect(() => {
@@ -193,9 +195,12 @@ export default function ArenaGame() {
         if (direction === "jump") jumpTap.current = true;
       } else if (key === "q" || key === "e") {
         flipPage(game, key === "q" ? -1 : 1);
+      } else if (key === "g") {
+        held.current.set(key, "flick");
+        cast(game, true, game.aim ?? undefined);
       } else {
-        if (key === "g") held.current.set(key, "flick");
-        cast(game, key === "g", game.aim ?? undefined);
+        // F is the Cast button shortcut, even while the pointer is over the stage.
+        cast(game);
       }
       sync(game);
     };
@@ -289,6 +294,7 @@ export default function ArenaGame() {
           <div className={styles.stage}>
             <canvas
               ref={canvas}
+              tabIndex={-1}
               width={STAGE_WIDTH}
               height={STAGE_HEIGHT}
               aria-label="Ink Grimoire Arena combat stage"
@@ -342,10 +348,13 @@ export default function ArenaGame() {
                   aria-label={control[0].toUpperCase() + control.slice(1)}
                   onPointerDown={(event) => press(event, control)}
                   onKeyDown={(event) => {
-                    if (event.key === " " || event.key === "Enter") held.current.set(event.key, control);
+                    const key = event.key.toLowerCase();
+                    if (event.repeat || (key !== " " && key !== "enter")) return;
+                    held.current.set(key, control);
+                    if (control === "jump") jumpTap.current = true;
                   }}
                   onBlur={() => {
-                    held.current.delete("Enter");
+                    held.current.delete("enter");
                     held.current.delete(" ");
                   }}>
                   {control === "left" ? <ArrowLeft /> : control === "right" ? <ArrowRight /> : <ArrowUp />}
@@ -370,7 +379,7 @@ export default function ArenaGame() {
             <span id="cast-help" hidden>
               {spent ? "Page spent. Cast now fires a free ink shot."
                 : selfCast ? "Boosts your movement and jump. No aiming needed."
-                : "This button aims automatically. Click or tap the stage to aim manually."}
+                : "Cast and F aim automatically. Click or tap the stage to aim manually."}
             </span>
           </div>
           <div className={styles.book}>

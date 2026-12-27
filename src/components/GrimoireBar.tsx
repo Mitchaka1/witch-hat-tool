@@ -20,11 +20,18 @@ export default function GrimoireBar({
     const bar = strip.current;
     const page = bar?.children[selectedIndex];
     if (!bar || !page) return;
-    const bounds = bar.getBoundingClientRect();
-    const selected = page.getBoundingClientRect();
-    if (selected.left < bounds.left || selected.right > bounds.right) {
-      bar.scrollLeft += selected.left - bounds.left - (bounds.width - selected.width) / 2;
-    }
+    const reveal = () => {
+      const bounds = bar.getBoundingClientRect();
+      const selected = page.getBoundingClientRect();
+      if (selected.left < bounds.left || selected.right > bounds.right) {
+        bar.scrollLeft += selected.left - bounds.left - (bounds.width - selected.width) / 2;
+      }
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(bar);
+    return () => observer.disconnect();
   }, [selectedIndex]);
 
   return (

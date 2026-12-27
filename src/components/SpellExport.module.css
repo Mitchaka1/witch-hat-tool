@@ -1,0 +1,48 @@
+.dialog {
+  margin: auto;
+  width: min(94vw, 780px);
+  max-height: 94dvh;
+  border: 1px solid #be9858;
+  background: #fcf6e9;
+  color: #30273d;
+  border-radius: 13px;
+  box-shadow: 0 18px 48px #17132550;
+  overscroll-behavior: contain;
+}
+.dialog::backdrop { background: #181527ba; }
+.sheet { padding: clamp(15px, 3vw, 28px); }
+.sheet header, .sheet button, .actions, .actions a, .options fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.sheet header { justify-content: space-between; margin-bottom: 14px; }
+.sheet h2 { font: 560 32px/1.1 var(--font-garamond), Georgia, serif; }
+.sheet button, .actions a { min-width: 42px; min-height: 42px; justify-content: center; border-radius: 7px; }
+.sheet button { border: 1px solid #cdb996; }
+.sheet button:hover { background: #f2e6ce; }
+.columns { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: clamp(14px,3vw,28px); }
+.preview { display: grid; place-items: center; overflow: hidden; border-radius: 7px; }
+.preview[data-transparent=true] { background: repeating-conic-gradient(#f8f4ed 0 25%, #e8e2d8 0 50%) 50% / 24px 24px; }
+.preview canvas { width: 100%; max-height: 56dvh; object-fit: contain; }
+.options { font-size: 14px; }
+.options > label, .options legend { font-weight: 650; }
+.options > input {
+  display: block; width: 100%; min-height: 42px; margin: 6px 0 16px; font-size: 16px;
+  padding: 5px 10px; border: 1px solid #b6a581; border-radius: 6px; background: #fffdf9;
+}
+.options fieldset label { min-height: 36px; cursor: pointer; }
+.options fieldset input { width: 18px; height: 18px; accent-color: #553b72; }
+.options p { color: #625341; font-size: 13px; line-height: 1.45; margin: 10px 0 16px; }
+.options p:empty { display: none; }
+.actions a { flex: 1; text-align: center; background: #513567; color: #fff; font-weight: 600; }
+.actions a:hover { background: #402554; }
+.actions a[aria-disabled=true] { opacity: .6; }
+@container (width < 320px) or (760px <= width < 830px) { .name { display: none; } }
+@media (max-width: 600px) {
+  .columns { grid-template-columns: 1fr; }
+  .preview { justify-self: center; max-width: 100%; }
+  .preview canvas { width: auto; max-height: 30dvh; }
+  .options > input { margin-bottom: 8px; }
+  .options p { margin: 4px 0 10px; }
+}

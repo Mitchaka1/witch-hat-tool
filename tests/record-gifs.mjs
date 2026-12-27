@@ -1,4 +1,4 @@
-// Run against a local build: node tests/record-gifs.mjs [base URL]
+// Run against a local build: node tests/record-gifs.mjs [base URL] [optional clip names...]
 // Requires Playwright Chromium and ffmpeg. No changes to the production site.
 import { chromium, expect } from "@playwright/test";
 import { spawnSync } from "node:child_process";
@@ -9,9 +9,12 @@ const baseURL = process.argv[2] ?? "http://localhost:3000";
 const output = "test-results/gif-review";
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch();
+const clips = process.argv.slice(3);
 
 async function capture(name, viewport, route, test) {
+  if (clips.length && !clips.includes(name)) return;
   const page = await browser.newPage({ baseURL, viewport });
+  page.setDefaultTimeout(45000);
   const folder = await mkdtemp(join(output, name + "-"));
   let count = 0;
   // Hold key results longer, regardless of how long a slow test machine takes.
@@ -101,11 +104,23 @@ try {
     }
     await expect(page.getByLabel(/Trace the outer ring/)).toBeVisible();
     await shot(6);
-    await stroke(Array.from({ length: 33 }, (_, i) => {
+    const ring = Array.from({ length: 33 }, (_, i) => {
       const t = Math.PI * i / 16;
       return [.5 + .419 * Math.cos(t), .5 + .419 * Math.sin(t)];
-    }));
+    });
+    await stroke(ring.slice(0, 26));
+    await expect(page.getByText(/Redraw the whole ring/i)).toBeVisible();
+    await shot(15);
+    await stroke(ring);
     const bind = page.getByRole("button", { name: /Bind to grimoire/ });
+    await page.mouse.click(185, 355);
+    await expect(bind).toBeEnabled();
+    await shot(7);
+    await page.getByRole("button", { name: "Export spell" }).click();
+    await expect(page.getByRole("link", { name: "Download PNG" }))
+      .toHaveAttribute("download", "spell-forge-watershot-seal.png", { timeout: 15000 });
+    await shot(21);
+    await page.keyboard.press("Escape");
     await bind.hover();
     await shot(10);
     await bind.click();
@@ -129,6 +144,50 @@ try {
     await first.click();
     await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeEnabled();
     await page.waitForTimeout(300);
+    await shot(9);
+    await page.getByRole("button", { name: "Export spell" }).click();
+    const dialog = page.getByRole("dialog", { name: "Export your spell" });
+    await dialog.getByLabel("Spell name").fill("Emberlight");
+    const download = dialog.getByRole("link", { name: "Download PNG" });
+    await expect(download).toHaveAttribute("download", /emberlight\.png$/, { timeout: 15000 });
+    await shot(25);
+    await dialog.getByLabel("Transparent ink").check();
+    await expect(download).toHaveAttribute("download", /-ink\.png$/);
+    await shot(16);
+    await dialog.getByLabel("Parchment card").check();
+    await expect(download).toHaveAttribute("download", /emberlight\.png$/);
+    await download.hover();
+    const waiting = page.waitForEvent("download");
+    await download.click();
+    await (await waiting).saveAs(join(output, "emberlight.png"));
+  });
+
+  await capture("duel", { width: 844, height: 390 }, "/prepare", async ({ page, shot }) => {
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    for (const id of ["flame_shot", "light_beam"]) {
+      await page.getByRole("combobox", { name: "Choose a spell" }).selectOption(id);
+      await page.getByRole("button", { name: /Assist ring/ }).click();
+      await button("Bind to grimoire").click();
+    }
+    await button("Enter the arena").click();
+    const next = button("Next grimoire page");
+    await expect(next).toBeInViewport({ ratio: 1 });
+    await next.hover();
+    await shot(8);
+    await next.click();
+    await shot(7);
+    const cast = button("Cast");
+    await cast.hover();
+    await cast.click();
+    for (let i = 0; i < 26; i++) {
+      await shot(2);
+      await page.waitForTimeout(75);
+      if (await page.getByRole("meter").last().getAttribute("aria-valuenow") !== "120") break;
+    }
+    await button("Previous grimoire page").click();
+    await cast.hover();
+    await cast.click();
+    for (let i = 0; i < 7; i++) await shot(2);
   });
 } finally {
   await browser.close();

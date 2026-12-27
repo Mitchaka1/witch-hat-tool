@@ -40,10 +40,16 @@ import {
 } from "react";
 import signsData from "@/data/signs.json";
 import { smoothStroke } from "@/lib/smoothStroke";
-import { compareSignatures, prepareSignature, SIGNATURE_SIZE, type InkSignature } from "@/lib/sparseScoring";
+import { compareSignatures, prepareSignature, SIGNATURE_SIZE } from "@/lib/sparseScoring";
 import sigilsData from "@/data/sigils.json";
 import styles from "./Workshop.module.css";
-import { fitWorkshopRing, inkBelongsToRing, insideRing, replacementInk } from "@/lib/workshopGeometry";
+import { fitWorkshopRing, inkBelongsToRing, insideRing, replacementInk, ringRecovery } from "@/lib/workshopGeometry";
+import {
+  decodeWorkshopDraft, encodeWorkshopDraft, practiceKey, workshopDraftKey,
+  type CircleComponent, type DrawnSymbol, type ImportedInkLayer, type Mark, type Point,
+  type PreparedReference, type Rect, type SymbolAnnotation, type SymbolReference, type WorkshopDraft,
+} from "@/lib/workshopDraft";
+import SpellExport from "./SpellExport";
 
 type SymbolType = "sign" | "sigil";
 
@@ -67,20 +73,6 @@ type RawSigil = {
   svg?: string | null;
 };
 
-type SymbolReference = {
-  id: string;
-  name: string;
-  type: SymbolType;
-  category: string;
-  description: string;
-  spellsUsing: string[];
-  assetPath: string | null;
-};
-
-type PreparedReference = SymbolReference & InkSignature & {
-  inkBounds: { minX: number; minY: number; maxX: number; maxY: number };
-};
-
 type MatchResult = PreparedReference & {
   score: number;
   detectedRotation: number;
@@ -88,83 +80,13 @@ type MatchResult = PreparedReference & {
   ambiguous?: boolean;
 };
 
-type Point = {
-  x: number;
-  y: number;
-};
-
 type Stroke = Point[];
 
 type ToolMode = "select" | "pen" | "eraser" | "pan";
 
-type Mark = {
-  tool: "pen" | "eraser";
-  points: Stroke;
-};
-
-type Rect = {
-  x: number;
-  y: number;
-  size: number;
-};
-
-type SymbolAnnotation = {
-  note: string;
-  possibleEffect: string;
-};
-
-type DrawnSymbol = {
-  id: string;
-  marks: Mark[];
-  rotation: number;
-  scale: number;
-  parentCircleId?: string;
-  annotation?: SymbolAnnotation;
-  imported?: {
-    source: "image";
-    confidence: number;
-    matchName?: string;
-    matchId?: string;
-    bounds: Rect;
-  };
-  tweaks: {
-    inverted: boolean;
-    power: number;
-  };
-  replacement?: {
-    reference: PreparedReference;
-    rect: Rect;
-  };
-};
-
-type CircleComponent = {
-  id: string;
-  center: Point;
-  radius: number;
-  rotation: number;
-  perfection: number;
-  sourceStroke: Stroke;
-  closed: boolean;
-  sealed: boolean;
-  imported?: {
-    source: "image";
-    bounds: Rect;
-  };
-  parentCircleId?: string;
-};
-
-type ImportedInkLayer = {
-  id: string;
-  dataUrl: string;
-};
-
-type DrawingSnapshot = {
-  symbols: DrawnSymbol[];
-  circles: CircleComponent[];
-  importedInkLayers: ImportedInkLayer[];
+type DrawingSnapshot = WorkshopDraft & {
   selectedSymbolIds: Set<string>;
   selectedCircleIds: Set<string>;
-  activeSymbolId: string | null;
   selectedCircleId: string | null;
 };
 
@@ -1539,10 +1461,6 @@ const panels = [
   { id: "inspect", label: "Inspect", icon: SlidersHorizontal },
 ] as const;
 
-function practiceKey(reference: SymbolReference) {
-  return `${reference.type}-${reference.id}`;
-}
-
 export default function DrawingIdentifier({ initialPractice }: { initialPractice?: string }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewRef = useRef<HTMLCanvasElement | null>(null);
@@ -1564,7 +1482,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const glowTimeoutsRef = useRef<number[]>([]);
   const referencePreparation = useRef<Promise<PreparedReference[]> | null>(null);
-  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const [images, setImages] = useState<Map<string, HTMLImageElement>>(() => new Map());
   const [symbols, setSymbols] = useState<DrawnSymbol[]>([]);
   const [circles, setCircles] = useState<CircleComponent[]>([]);
   const [importedInkLayers, setImportedInkLayers] = useState<ImportedInkLayer[]>([]);
@@ -1594,6 +1512,14 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   const [replacing, setReplacing] = useState(false);
   const [query, setQuery] = useState("");
   const [zoom, setZoom] = useState(1);
+  const [draftState, setDraftState] = useState<"checking" | "pending" | "active" | "unavailable">("checking");
+  const [draftWarning, setDraftWarning] = useState("");
+  const lastSaved = useRef<string | null>(null);
+  // The route key stays fixed even after snapping a trace ends practice.
+  const draftKey = initialPractice && references.some((item) => practiceKey(item) === initialPractice)
+    ? workshopDraftKey + ":" + initialPractice : workshopDraftKey;
+  const pendingDraft = draftState === "pending";
+  const busy = Boolean(importState) || isDrawing || pendingDraft;
 
   useEffect(() => {
     activeSymbolIdRef.current = activeSymbolId;
@@ -1638,6 +1564,92 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   const hasInk = Boolean(symbols.length || circles.length || importedInkLayers.length);
   const selectedCount = selectedSymbolIds.size + selectedCircleIds.size;
   const hasSelection = selectedCount > 0;
+  const recovery = useMemo(() => !guide && !isDrawing && toolMode === "pen" && activeSymbol
+    ? ringRecovery(activeSymbol.marks, CIRCLE_LINE_WIDTH, MIN_SPELL_RADIUS) : null,
+  [activeSymbol, guide, isDrawing, toolMode]);
+
+  const checkDraft = useEffectEvent(() => {
+    try {
+      lastSaved.current = window.localStorage.getItem(draftKey);
+      setDraftState(lastSaved.current === null ? "active" : "pending");
+    } catch {
+      setDraftState("unavailable");
+      setDraftWarning("Local saving is off. Export your sketch to keep a copy.");
+    }
+  });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => checkDraft(), 0);
+    return () => window.clearTimeout(timer);
+  }, [draftKey]);
+
+  const saveDraft = useEffectEvent((draft: WorkshopDraft | null) => {
+    try {
+      const raw = draft ? encodeWorkshopDraft(draft) : null;
+      if (raw !== lastSaved.current) {
+        // Another tab may have edited this page while it was open.
+        if (window.localStorage.getItem(draftKey) !== lastSaved.current) {
+          setDraftState("unavailable");
+          setDraftWarning("Draft changed in another tab. Export this sketch before reloading.");
+          return;
+        }
+        if (raw === null) window.localStorage.removeItem(draftKey);
+        else window.localStorage.setItem(draftKey, raw);
+        lastSaved.current = raw;
+      }
+      setDraftWarning("");
+    } catch {
+      setDraftWarning("Draft not saved. Export your sketch to keep a copy.");
+    }
+  });
+
+  useEffect(() => {
+    if (draftState !== "active" || isDrawing || importState) return;
+    // Coalesce changes within a commit without delaying a save until after navigation.
+    let current = true;
+    queueMicrotask(() => {
+      if (current) saveDraft(hasInk ? { symbols, circles, importedInkLayers, activeSymbolId, practice, guideVisible } : null);
+    });
+    return () => { current = false; };
+  }, [activeSymbolId, circles, draftState, guideVisible, hasInk, importState, importedInkLayers,
+    isDrawing, practice, symbols]);
+
+  function restoreDrawing(snapshot: DrawingSnapshot) {
+    setPractice(snapshot.practice);
+    setGuideVisible(snapshot.guideVisible);
+    activeSymbolIdRef.current = snapshot.activeSymbolId;
+    selectedCircleIdRef.current = snapshot.selectedCircleId;
+    selectedSymbolIdsRef.current = snapshot.selectedSymbolIds;
+    selectedCircleIdsRef.current = snapshot.selectedCircleIds;
+    setSymbols(snapshot.symbols);
+    setCircles(snapshot.circles);
+    setImportedInkLayers(snapshot.importedInkLayers);
+    setActiveSymbolId(snapshot.activeSymbolId);
+    setSelectedCircleId(snapshot.selectedCircleId);
+    setSelectedSymbolIds(snapshot.selectedSymbolIds);
+    setSelectedCircleIds(snapshot.selectedCircleIds);
+    setMatchSet(null);
+    setReplacing(false);
+  }
+
+  function resumeDraft() {
+    if (lastSaved.current === null) return;
+    try {
+      const draft = decodeWorkshopDraft(lastSaved.current, preparedSymbols);
+      const active = draft.symbols.find((item) => item.id === draft.activeSymbolId);
+      restoreDrawing({
+        ...draft,
+        activeSymbolId: active?.id ?? null,
+        selectedSymbolIds: new Set(active ? [active.id] : []),
+        selectedCircleIds: new Set(),
+        selectedCircleId: null,
+      });
+      setDraftState("active");
+      setStatus("Draft restored. Pick up where you left off.");
+    } catch {
+      setDraftWarning("Could not restore this draft. Reload to retry or discard it to start over.");
+    }
+  }
 
   const updateMatches = useCallback(
     async (mode: "live" | "manual") => {
@@ -1675,10 +1687,31 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     };
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
+  const missingImages = useMemo(() => {
+    const sources = new Set(importedInkLayers.map((layer) => layer.dataUrl));
+    for (const symbol of symbols) {
+      const src = symbol.replacement?.reference.assetPath;
+      if (src) sources.add(src);
+    }
+    return [...sources].filter((src) => !images.has(src));
+  }, [images, importedInkLayers, symbols]);
 
-    redrawSpellCanvas({
+  useEffect(() => {
+    if (!missingImages.length) return;
+    let cancelled = false;
+    void Promise.all(missingImages.map(async (src) => [src, await decodeImage(src)] as const))
+      .then((loaded) => {
+        if (!cancelled) setImages((current) => new Map([...current, ...loaded]));
+      })
+      .catch(() => {
+        if (!cancelled) setStatus("An image could not be drawn. Undo to restore the canvas.");
+      });
+    return () => { cancelled = true; };
+  }, [missingImages]);
+
+  useEffect(() => {
+    if (!canvasRef.current) return;
+    drawWorkshopArt({
       symbols,
       circles,
       importedInkLayers,
@@ -1689,19 +1722,13 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       selectionBox,
       glowingCircleIds,
       canvas: canvasRef.current,
-      imageCache: imageCacheRef.current,
-      isCancelled: () => cancelled,
-    }).catch(() => {
-      if (!cancelled) setStatus("An image could not be drawn. Undo to restore the canvas.");
+      images,
     });
-
-    return () => {
-      cancelled = true;
-    };
   }, [
     activeSymbolId,
     circles,
     glowingCircleIds,
+    images,
     importedInkLayers,
     selectedCircleId,
     selectedCircleIds,
@@ -1710,6 +1737,12 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     symbols,
     toolMode,
   ]);
+
+  function capture() {
+    const canvas = createCanvas(CANVAS_SIZE * 4);
+    drawWorkshopArt({ canvas, symbols, circles, importedInkLayers, images });
+    return canvas;
+  }
 
   useEffect(() => {
     return () => {
@@ -1738,7 +1771,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   function drawingSnapshot(): DrawingSnapshot {
     return {
       symbols, circles, importedInkLayers, selectedSymbolIds, selectedCircleIds,
-      activeSymbolId, selectedCircleId,
+      activeSymbolId, selectedCircleId, practice, guideVisible,
     };
   }
 
@@ -1852,7 +1885,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   }
 
   function startDrawing(event: PointerEvent<HTMLCanvasElement>) {
-    if (importState || drawingRef.current || event.isPrimary === false || event.button === 1) return;
+    if (pendingDraft || importState || drawingRef.current || event.isPrimary === false || event.button === 1) return;
     const point = canvasPoint(event, canvasRef.current);
 
     if (!point) {
@@ -2029,19 +2062,6 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     event.preventDefault();
     selectFromCanvasClientPoint(event.clientX, event.clientY);
   }
-
-  const zoomWithWheel = useEffectEvent((event: WheelEvent) => {
-    if (!event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    changeZoom(zoom + (event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP));
-  });
-
-  useEffect(() => {
-    const viewport = canvasViewportRef.current;
-    const handleWheel = (event: WheelEvent) => zoomWithWheel(event);
-    viewport?.addEventListener("wheel", handleWheel, { passive: false });
-    return () => viewport?.removeEventListener("wheel", handleWheel);
-  }, []);
 
   function expandedMoveSelectionIds() {
     const circleIds = new Set(selectedCircleIdsRef.current);
@@ -3074,6 +3094,15 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     }
   }
 
+  function undoStroke() {
+    if (drawingRef.current) return cancelGesture();
+    const snapshot = history.at(-1);
+    if (!snapshot) return;
+    setHistory((previous) => previous.slice(0, -1));
+    restoreDrawing(snapshot);
+    setStatus("Last edit undone.");
+  }
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       const target = event.target;
@@ -3083,8 +3112,8 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
         target instanceof HTMLSelectElement ||
         (target instanceof HTMLElement && target.isContentEditable);
 
-      if (isEditable || event.defaultPrevented || importState ||
-        document.querySelector('[role="dialog"][aria-modal="true"]')) {
+      if (isEditable || event.defaultPrevented || importState || pendingDraft ||
+        document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) {
         return;
       }
 
@@ -3112,21 +3141,6 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       if (hasModifier && key === "z") {
         event.preventDefault();
         undoStroke();
-      }
-
-      if (hasModifier && key === "0") {
-        event.preventDefault();
-        changeZoom(1);
-      }
-
-      if (hasModifier && (key === "=" || key === "+")) {
-        event.preventDefault();
-        changeZoom(zoom + ZOOM_STEP);
-      }
-
-      if (hasModifier && key === "-") {
-        event.preventDefault();
-        changeZoom(zoom - ZOOM_STEP);
       }
 
       if (!hasModifier && (key === "delete" || key === "backspace")) {
@@ -3284,31 +3298,6 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     );
   }
 
-  function restoreDrawing(snapshot: DrawingSnapshot) {
-    activeSymbolIdRef.current = snapshot.activeSymbolId;
-    selectedCircleIdRef.current = snapshot.selectedCircleId;
-    selectedSymbolIdsRef.current = snapshot.selectedSymbolIds;
-    selectedCircleIdsRef.current = snapshot.selectedCircleIds;
-    setSymbols(snapshot.symbols);
-    setCircles(snapshot.circles);
-    setImportedInkLayers(snapshot.importedInkLayers);
-    setActiveSymbolId(snapshot.activeSymbolId);
-    setSelectedCircleId(snapshot.selectedCircleId);
-    setSelectedSymbolIds(snapshot.selectedSymbolIds);
-    setSelectedCircleIds(snapshot.selectedCircleIds);
-    setMatchSet(null);
-    setReplacing(false);
-  }
-
-  function undoStroke() {
-    if (drawingRef.current) return cancelGesture();
-    const snapshot = history.at(-1);
-    if (!snapshot) return;
-    setHistory((previous) => previous.slice(0, -1));
-    restoreDrawing(snapshot);
-    setStatus("Last edit undone.");
-  }
-
   function changeZoom(nextZoom: number) {
     setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(nextZoom * 10) / 10)));
     if (nextZoom <= 1) setToolMode((tool) => tool === "pan" ? "pen" : tool);
@@ -3351,11 +3340,16 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   );
 
   const help = {
-    pen: guide ? "Trace the guide. Circles stay part of the mark." : "Draw a closed circle to seal a spell.",
+    pen: guide ? "Trace the guide. Circles stay part of the mark." : "Seal a circle in one stroke. Finish where you began.",
     select: "Drag to move, or use the handles to resize and rotate.",
     eraser: "Drag over ink to erase it. Tap a circle to remove its boundary.",
     pan: "Drag to pan. Choose Pen to resume drawing.",
   };
+  const ringHint = recovery === "patched"
+    ? "A patch can't seal the ring. " + (history.length >= 2 ? "Undo twice" : "Erase it") + " and redraw in one stroke."
+    : recovery === "open"
+      ? "Almost a ring! " + (history.length ? "Undo" : "Erase it") + " and loop back to the start in one stroke."
+      : "";
   const swapping = replacing && selectedSymbol;
   const starters = ["sigil-fire", "sigil-water", "sigil-wind", "sign-column"]
     .map((key) => preparedSymbols.find((reference) => practiceKey(reference) === key))
@@ -3384,7 +3378,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       <h1 className="sr-only">Draw &amp; Identify</h1>
       <div className={styles.bench} aria-busy={Boolean(importState)}>
         <section className={styles.board} aria-label="Drawing tools and canvas">
-          <fieldset className={styles.toolbar} disabled={Boolean(importState) || isDrawing}>
+          <fieldset className={styles.toolbar} disabled={busy}>
             <legend className="sr-only">Drawing tools</legend>
             <div className={styles.tools}>
               {tools.map(({ id, icon: Icon, name, key }) => (
@@ -3421,11 +3415,12 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                 onClick={() => importInputRef.current?.click()} title="Import spell from an image">
                 <Upload /><span>Import<span className={styles.long}> spell</span></span>
               </button>
+              <SpellExport disabled={busy || !hasInk || missingImages.length > 0} capture={capture} />
             </div>
           </fieldset>
 
           <div className={`paper-grain ${styles.paper}`}>
-            <div ref={canvasViewportRef} className={styles.viewport}>
+            <div ref={canvasViewportRef} className={styles.viewport} inert={pendingDraft}>
               <div className={styles.plane} style={{ "--zoom": zoom } as React.CSSProperties}>
                 <div className={styles.disc}>
                   <Compass />
@@ -3460,6 +3455,18 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                 </div>
               </div>
             </div>
+            {pendingDraft && (
+              <div className={styles.progress} role="group" aria-label="Saved workshop draft">
+                <h2>Return to your sketch?</h2>
+                <p role="status">{draftWarning || (!isReady ? "Loading symbols…" :
+                  initialPractice ? "A practice draft is saved here for this guide." : "A draft is saved on this device.")}</p>
+                <div className={styles.draftActions}>
+                  <button type="button" className={styles.primary} disabled={!isReady}
+                    onClick={resumeDraft}>Restore draft</button>
+                  <button type="button" onClick={() => setDraftState("active")}>Discard draft</button>
+                </div>
+              </div>
+            )}
             {importState && (
               <div className={styles.progress} role="status">
                 <strong>{importState.phase}</strong>
@@ -3469,7 +3476,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
             )}
           </div>
 
-          <div className={styles.footer}>
+          <div className={styles.footer} inert={pendingDraft}>
             {guide && (
               <div className={styles.practice}>
                 <strong>{guide.name} {guide.type}</strong>
@@ -3484,9 +3491,10 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
             <p role="status" id="workshop-hint" className={guide ? "sr-only" : styles.hint}>
               {practice && isReady && !guide
                 ? "Guide unavailable. Draw freely or choose another symbol."
-                : status || help[toolMode]}
+                : ringHint || status || help[toolMode]}
             </p>
-            <fieldset className={styles.zoom} disabled={Boolean(importState) || isDrawing}>
+            {!pendingDraft && draftWarning && <p role="alert" className={styles.warning}>{draftWarning}</p>}
+            <fieldset className={styles.zoom} disabled={busy}>
               <legend className="sr-only">Canvas view</legend>
               {zoom > 1 && (
                 <button type="button" title="Pan canvas" aria-label="Pan canvas" aria-pressed={toolMode === "pan"}
@@ -3505,7 +3513,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
           </div>
         </section>
 
-        <aside className={styles.sidebar} aria-label="Workshop reference" inert={Boolean(importState) || isDrawing}>
+        <aside className={styles.sidebar} aria-label="Workshop reference" inert={busy}>
           <div role="group" aria-label="Workshop panels" className={styles.tabs}>
             {panels.map(({ id, icon: Icon, label }) => (
               <button key={id} type="button" aria-pressed={panel === id}
@@ -3528,11 +3536,17 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                     disabled={isDrawing || !preparedSymbols.length || !activeSymbol}
                     aria-label="Refresh matches" title="Refresh matches"><RefreshCw /></button>
                 </div>
+                <p>Workshop sketches stay here. For arena spells,{" "}
+                  <Link className="font-semibold text-ink underline" href="/study">
+                    {!hasInk && !guide ? "try guided seal practice" : "bind a seal in Lessons"}
+                  </Link>.
+                </p>
                 {filters}
                 {filteredMatches.length ? (
                   <>
-                    <p>{filteredMatches[0].score < MATCH_THRESHOLD ? "No close match yet. " : ""}
-                      Choose a match to replace your mark.</p>
+                    <p>{recovery ? "These are symbol matches, not a sealed ring." :
+                      <>{filteredMatches[0].score < MATCH_THRESHOLD ? "No close match yet. " : ""}
+                        Choose a match to replace your mark.</>}</p>
                     <div className={styles.rows}>
                       {filteredMatches.map((match) => (
                         <button key={referenceKey(match)} type="button"
@@ -3558,11 +3572,6 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                     <div className={styles.rule} />
                     <h3>Practice a mark</h3>
                     <p>Pick a guide to trace on the canvas.</p>
-                    {!hasInk && !isDrawing && !guide && (
-                      <p><Link className="text-sm font-semibold text-ink underline" href="/study">
-                        Try guided seal practice
-                      </Link></p>
-                    )}
                     <div className={styles.starters}>
                       {starters.map((reference) => (
                         <button key={referenceKey(reference)} type="button"
@@ -3927,7 +3936,7 @@ function SpellDetails({
         )}
       </details>
       <details onToggle={(event) => setDataOpen(event.currentTarget.open)}>
-        <summary>Spell Data · JSON</summary>
+        <summary>Spell Data · JSON (may contain manga spoilers)</summary>
         {json !== null && <pre>{json}</pre>}
       </details>
     </>
@@ -3958,7 +3967,7 @@ function Compass() {
 }
 
 
-async function redrawSpellCanvas({
+function drawWorkshopArt({
   symbols,
   circles,
   importedInkLayers,
@@ -3969,81 +3978,54 @@ async function redrawSpellCanvas({
   selectionBox,
   glowingCircleIds,
   canvas,
-  imageCache,
-  isCancelled,
+  images,
 }: {
   symbols: DrawnSymbol[];
   circles: CircleComponent[];
   importedInkLayers: ImportedInkLayer[];
-  selectedSymbolId: string | null;
-  selectedCircleId: string | null;
-  selectedSymbolIds: Set<string>;
-  selectedCircleIds: Set<string>;
-  selectionBox: SelectionBox | null;
-  glowingCircleIds: Set<string>;
-  canvas: HTMLCanvasElement | null;
-  imageCache: Map<string, HTMLImageElement>;
-  isCancelled: () => boolean;
+  selectedSymbolId?: string | null;
+  selectedCircleId?: string | null;
+  selectedSymbolIds?: Set<string>;
+  selectedCircleIds?: Set<string>;
+  selectionBox?: SelectionBox | null;
+  glowingCircleIds?: Set<string>;
+  canvas: HTMLCanvasElement;
+  images: Map<string, HTMLImageElement>;
 }) {
-  if (!canvas) {
-    return;
-  }
-
-  const context = canvas.getContext("2d", { willReadFrequently: true });
+  const context = canvas.getContext("2d", { alpha: true });
 
   if (!context) {
     return;
   }
 
-  context.setTransform(DISPLAY_SCALE, 0, 0, DISPLAY_SCALE, 0, 0);
+  const scale = canvas.width / CANVAS_SIZE;
+  context.setTransform(scale, 0, 0, scale, 0, 0);
   context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 
   for (const layer of importedInkLayers) {
-    const image = await cachedImage(layer.dataUrl, imageCache);
-
-    if (isCancelled()) {
-      return;
-    }
-
-    context.drawImage(image, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    const image = images.get(layer.dataUrl);
+    if (image) context.drawImage(image, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
   }
 
   for (const circle of circles) {
     drawCircleComponent(
       context,
       circle,
-      circle.id === selectedCircleId || selectedCircleIds.has(circle.id),
-      glowingCircleIds.has(circle.id),
+      circle.id === selectedCircleId || Boolean(selectedCircleIds?.has(circle.id)),
+      Boolean(glowingCircleIds?.has(circle.id)),
     );
   }
 
   for (const symbol of symbols) {
-    if (isCancelled()) {
-      return;
-    }
-
+    const selected = symbol.id === selectedSymbolId || Boolean(selectedSymbolIds?.has(symbol.id));
     if (symbol.replacement?.reference.assetPath) {
-      const image = await cachedImage(symbol.replacement.reference.assetPath, imageCache);
-
-      if (isCancelled()) {
-        return;
-      }
-
-      drawReplacementSymbol(
-        context,
-        image,
-        symbol,
-        symbol.id === selectedSymbolId || selectedSymbolIds.has(symbol.id),
-      );
+      const image = images.get(symbol.replacement.reference.assetPath);
+      if (image) drawReplacementSymbol(context, image, symbol, selected);
       continue;
     }
 
     drawSymbolMarks(context, symbol.marks, symbol.imported ? IMPORT_LINE_WIDTH : DRAW_LINE_WIDTH);
-    drawSymbolSelection(
-      context,
-      symbol,
-      symbol.id === selectedSymbolId || selectedSymbolIds.has(symbol.id),
-    );
+    drawSymbolSelection(context, symbol, selected);
   }
 
   if (selectionBox) {
@@ -5211,13 +5193,5 @@ async function decodeImage(src: string) {
   image.decoding = "async";
   image.src = src;
   await image.decode();
-  return image;
-}
-
-async function cachedImage(src: string, cache: Map<string, HTMLImageElement>) {
-  const cached = cache.get(src);
-  if (cached) return cached;
-  const image = await decodeImage(src);
-  cache.set(src, image);
   return image;
 }

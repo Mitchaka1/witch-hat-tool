@@ -3,7 +3,7 @@ import { demoSpells } from "@/data/demoSpells";
 import { createPreparedSpell } from "@/lib/grimoireStorage";
 import { getScaledSpellStats } from "@/lib/spellEffects";
 import {
-  advanceFrame, actorCenter, cast, createRuntime, setPaused,
+  advanceFrame, actorCenter, cast, createRuntime, flipPage, selectPage, setPaused,
   type ControlKey, type Runtime,
 } from "./arenaCombat";
 
@@ -20,6 +20,29 @@ function step(game: Runtime, ms: number, ...keys: ControlKey[]) {
 }
 
 describe("duel clock and casts", () => {
+  it("keeps the opening cast when reselecting a page or flipping with no alternative", () => {
+    const game = createRuntime([page(0)], 3000);
+    cast(game);
+    flipPage(game, 1);
+    flipPage(game, -1);
+    selectPage(game, 0);
+    step(game, 3000);
+    expect(game.pages[0].remainingUses).toBe(3);
+    expect(game.projectiles).toHaveLength(1);
+  });
+
+  it("cancels a queued cast only when switching to a different page", () => {
+    const game = createRuntime([page(0), { ...page(1), remainingUses: 0 }, page(5)], 3000);
+    cast(game);
+    selectPage(game, 0);
+    expect(game.queued).not.toBeNull();
+    flipPage(game, 1);
+    expect(game.selectedIndex).toBe(2);
+    expect(game.queued).toBeNull();
+    step(game, 3000);
+    expect(game.pages[2].remainingUses).toBe(2);
+  });
+
   it("buffers one opening shot without spending a page or moving early", () => {
     const game = createRuntime([{ ...page(0), remainingUses: 1 }, page(1)], 3000);
     cast(game);

@@ -15,7 +15,7 @@
   font-size: 14px;
 }
 .table {
-  width: min(100%, clamp(804px, calc((100svh - 210px) * 1.77778), 1180px));
+  width: min(100%, clamp(804px, calc((100svh - var(--duel-ui, 210px)) * 16 / 9), 1180px));
   min-width: 0;
 }
 .arena { grid-template-columns: minmax(0, 1fr); }
@@ -60,7 +60,7 @@
   touch-action: manipulation;
 }
 .arena button:disabled { cursor: default; opacity: .55; }
-.arena button:focus-visible, .arena a:focus-visible, .empty a:focus-visible {
+.arena button:focus-visible, .arena a:focus-visible, .arena canvas:focus-visible, .empty a:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: -2px;
 }
@@ -307,7 +307,7 @@
 .guide kbd { color: #f7ecd8; }
 
 @media (max-width: 760px), (any-pointer: coarse) {
-  .arena { align-items: start; align-content: start; padding: 0 10px 12px; }
+  .arena { --duel-ui: 268px; align-items: start; align-content: start; padding: 0 10px 12px; }
   .deck { grid-template-columns: minmax(0, 1fr); margin-top: 10px; gap: 12px; }
   .actions { grid-area: 1 / 1; justify-content: center; }
   .movement { display: flex; flex: 1; gap: 5px; }
@@ -354,24 +354,59 @@
   .vitals small, .actions > button svg { display: none; }
   .header button, .header a { padding: 0 5px; min-width: 34px; }
 }
-@media (max-height: 510px) and (orientation: landscape) {
-  .arena { padding: 0 6px 6px; }
-  .table { width: min(100%, calc(177svh - 90px)); }
-  .header { height: 44px; }
+@media (orientation: landscape) and (max-height: 650px),
+       (orientation: landscape) and (max-height: 760px) and (any-pointer: coarse) {
+  .arena { padding: 0 6px 4px; }
+  .table { width: min(100%, 1140px); }
+  .header { height: 42px; }
   .header h1 { font-size: 16px; }
-  .health { position: absolute; padding: 7px; background: none; }
-  .vitals { padding: 4px 8px; background: #181826db; width: 36%; }
+  /* Keep the 16:9 stage clear of the header, controls and hint line. */
+  .frame { width: min(100%, calc((100svh - 120px) * 16 / 9 + 2px)); margin-inline: auto; }
+  .health { position: absolute; padding: 6px; background: none; }
+  .vitals { padding: 4px 7px; background: #181826db; width: 42%; }
   .vitals strong, .vitals span { font-size: 11px; }
   .vitals [role="meter"] { height: 6px; margin-top: 1px; }
-  .feedback { bottom: 12%; }
-  .actions {
-    position: absolute;
-    inset: auto 4px calc(100% + 14px);
-    z-index: 2;
-    justify-content: space-between;
+  .feedback > span { font-size: 12px; line-height: 1.25; padding: 4px 9px; }
+  .count b { font-size: 16px; }
+  .overlay { gap: 8px; }
+  .deck {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    margin-top: 4px;
+    gap: 4px 6px;
   }
-  .actions button { min-height: 40px; flex: none; }
-  .movement button { background: #181826dc; }
+  .actions { display: contents; }
+  .movement { display: flex; grid-area: 1 / 1; gap: 4px; }
+  .movement button { min-width: 44px; background: #ffffff0c; }
+  .book { grid-area: 1 / 2; gap: 4px; }
+  .flick { grid-area: 1 / 3; }
+  .actions .primary { grid-area: 1 / 4; }
+  .actions button, .book > button, .strip .page { min-height: 46px; height: 46px; padding: 0 6px; gap: 4px; }
+  .book > button { width: 40px; gap: 1px; }
+  .strip { gap: 4px; scrollbar-width: none; }
+  .strip .page { flex-basis: min(100%, 158px); }
+  .page .seal { width: 32px; height: 32px; }
+  .page strong { white-space: nowrap; font-size: 11px; }
+  .detail, .guide { grid-area: 2 / 1 / 3 / -1; font-size: 12px; }
+  .detail { justify-self: start; }
+  .detail strong, .detail span:not(:last-child), .detail span:last-child::before { display: none; }
+  .detail span:last-child { flex-basis: auto; }
+  .guide { justify-self: end; }
+}
+@media (orientation: landscape) and (max-height: 350px) {
+  .vitals small, .overlay > svg { display: none; }
+}
+@media (orientation: landscape) and (max-width: 580px) {
+  .deck { column-gap: 3px; }
+  .movement button { min-width: 40px; }
+  .actions > button svg, .page .seal { display: none; }
+  .book > button { width: 36px; }
+  .strip .page { flex-basis: min(100%, 124px); }
+}
+@media (orientation: landscape) and (max-width: 460px) {
+  .actions button { padding: 0 3px; }
+  .actions button small, .detail { display: none; }
+  .guide { justify-self: center; }
+  .movement button, .book > button { min-width: 32px; width: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .arena button, .arena a, .vitals [role="meter"] > div { transition: none; }

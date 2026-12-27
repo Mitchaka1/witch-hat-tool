@@ -416,7 +416,7 @@ export function setPaused(game: Runtime, paused: boolean) {
 }
 
 export function selectPage(game: Runtime, index: number) {
-  if (game.paused || game.status !== "playing" || !game.pages[index]) return;
+  if (game.paused || game.status !== "playing" || !game.pages[index] || index === game.selectedIndex) return;
   game.selectedIndex = index;
   game.queued = null;
 }

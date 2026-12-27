@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitWorkshopRing, inkBelongsToRing, insideRing, replacementInk } from "./workshopGeometry";
+import { fitWorkshopRing, inkBelongsToRing, insideRing, replacementInk, ringRecovery } from "./workshopGeometry";
 
 function ring(steps = 80, end = Math.PI * 2) {
   return Array.from({ length: steps + 1 }, (_, index) => {
@@ -31,6 +31,20 @@ describe("Workshop rings", () => {
     const preview = fitWorkshopRing(ring(80, 2 * Math.PI - 0.25), 16);
     expect(preview).toMatchObject({ closed: false, sealed: false });
     expect(preview?.radius).toBeCloseTo(100, 1);
+  });
+
+  it("recognizes a near-ring and either direction of a gap patch without sealing them", () => {
+    const points = ring(70, Math.PI * 350 / 180);
+    const arc = { tool: "pen" as const, points };
+    const gap = [points[0], points.at(-1)!];
+    expect(ringRecovery([arc], 16, 28)).toBe("open");
+    expect(ringRecovery([arc, { ...arc, points: gap }], 16, 28)).toBe("patched");
+    expect(ringRecovery([arc, { ...arc, points: gap.toReversed() }], 16, 28)).toBe("patched");
+    expect(ringRecovery([arc, { ...arc, points: [{ x: 0, y: 0 }] }], 16, 28)).toBeNull();
+    expect(ringRecovery([arc], 16, 110)).toBeNull();
+    expect(ringRecovery([{ ...arc, points: ring() }], 16, 28)).toBeNull();
+    expect(ringRecovery([{ ...arc, points: ring(20, Math.PI) }], 16, 28)).toBeNull();
+    expect(ringRecovery([{ ...arc, tool: "eraser" }], 16, 28)).toBeNull();
   });
 
   it("rejects jumps, retraced arcs, extra laps and stationary input", () => {

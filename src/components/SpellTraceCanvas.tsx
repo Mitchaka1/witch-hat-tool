@@ -56,9 +56,11 @@ function draw(canvas: HTMLCanvasElement, points: readonly TracePoint[]) {
 export default function SpellTraceCanvas({
   spell,
   onQualityChange,
+  locked = false,
   className = "max-w-[clamp(194px,calc(100svh-485px),360px)] lg:max-w-[clamp(324px,calc(100svh-394px),504px)]",
 }: {
   spell: DemoSpell;
+  locked?: boolean;
   onQualityChange: (result: CircleQualityResult | null) => void;
   className?: string;
 }) {
@@ -74,7 +76,7 @@ export default function SpellTraceCanvas({
   useEffect(() => stopFrame, []);
 
   function start(event: StrokeEvent) {
-    if (active.current !== null || event.button !== 0) return;
+    if (locked || active.current !== null || event.button !== 0) return;
     points.current = [];
     collect(event, points.current);
     if (!points.current.length) return;
@@ -85,7 +87,7 @@ export default function SpellTraceCanvas({
   }
 
   function append(event: StrokeEvent) {
-    if (active.current !== event.pointerId) return;
+    if (locked || active.current !== event.pointerId) return;
     collect(event, points.current);
     if (frame.current !== null) return;
     const canvas = event.currentTarget;
@@ -98,8 +100,9 @@ export default function SpellTraceCanvas({
   function finish(event: StrokeEvent) {
     if (active.current !== event.pointerId) return;
     stopFrame();
-    collect(event, points.current);
     active.current = null;
+    if (locked) return;
+    collect(event, points.current);
     draw(event.currentTarget, points.current);
     onQualityChange(scoreCircleQuality(points.current, guide));
   }
@@ -108,6 +111,7 @@ export default function SpellTraceCanvas({
     if (active.current !== event.pointerId) return;
     stopFrame();
     active.current = null;
+    if (locked) return;
     points.current = [];
     draw(event.currentTarget, []);
     onQualityChange(null);
@@ -115,7 +119,7 @@ export default function SpellTraceCanvas({
 
   return (
     <div className={`relative mx-auto aspect-square w-full shrink-0 select-none ${className}`}>
-      <SpellSealPreview spell={spell} tracing className="pointer-events-none absolute inset-0 size-full" />
+      <SpellSealPreview spell={spell} tracing={!locked} className="pointer-events-none absolute inset-0 size-full" />
       <canvas
         width={sealSize}
         height={sealSize}
@@ -126,7 +130,8 @@ export default function SpellTraceCanvas({
         onPointerUp={finish}
         onPointerCancel={cancel}
         onLostPointerCapture={cancel}
-        className="absolute inset-0 size-full cursor-crosshair touch-none"
+        aria-disabled={locked}
+        className={`absolute inset-0 size-full ${locked ? "pointer-events-none" : "cursor-crosshair touch-none"}`}
       />
     </div>
   );
