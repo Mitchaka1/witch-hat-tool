@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowUpRight, Bookmark, BookOpen, ChevronDown, ChevronLeft, ChevronRight,
@@ -89,7 +90,9 @@ function EntryDialog({ entry, saved, onToggle, onClose, move }: {
         </div>
         <div className={css.tag}>{entry.kind} <Sparkle size={10} fill="currentColor" /> {entry.category}</div>
         <h2 id="entry-title" aria-live="polite">{entry.name}</h2>
-        {entry.asset ? (
+        {entry.id === "region" ? (
+          <p className={css.note}>This plate shows several examples, not one traceable sign.</p>
+        ) : entry.asset ? (
           <Link className={css.primary} href={"/draw?symbol=" + entry.key}>
             <Feather size={17} /> Open in Workshop
           </Link>
@@ -97,11 +100,16 @@ function EntryDialog({ entry, saved, onToggle, onClose, move }: {
         <p className={css.description}>{entry.description}</p>
         {entry.spells.length > 0 && (
           <section className={css.recipes}>
-            <h3><Swords size={17} /> Prepare for the arena</h3>
+            <h3><BookOpen size={17} /> Seal lessons &amp; arena</h3>
             {entry.spells.map((spell) => (
-              <Link key={spell.id} href={"/prepare?spell=" + spell.id}>
-                {spell.name}<span>{spell.preparationInkCost} ink <ArrowUpRight size={15} /></span>
-              </Link>
+              <div className={css.recipe} key={spell.id}>
+                <Link href={"/study?spell=" + spell.id} aria-label={"Practice " + spell.name + " in Lessons"}>
+                  {spell.name} <ArrowUpRight size={15} />
+                </Link>
+                <Link href={"/prepare?spell=" + spell.id} aria-label={"Prepare " + spell.name}>
+                  <span><Swords size={15} /> {spell.preparationInkCost} ink</span>
+                </Link>
+              </div>
             ))}
           </section>
         )}
@@ -127,6 +135,7 @@ export default function SymbolBrowser() {
   const [saved, setSaved] = useState<string[]>([]);
   const [temporary, setTemporary] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const grid = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     function load() {
@@ -176,16 +185,38 @@ export default function SymbolBrowser() {
     (!category || item.category === category) && item.search.includes(query.trim().toLowerCase()),
   );
   const counts = { ...symbolCounts, saved: saved.length };
+  // CSS masks have no native lazy loading. Keep the first rows eager and
+  // enable later masks shortly before they enter the viewport.
+  useEffect(() => {
+    const cards = grid.current?.querySelectorAll("[data-deferred]");
+    if (!cards?.length) return;
+    if (!("IntersectionObserver" in window)) {
+      cards.forEach((card) => card.removeAttribute("data-deferred"));
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) continue;
+        target.removeAttribute("data-deferred");
+        observer.unobserve(target);
+      }
+    }, { rootMargin: "180px" });
+    cards.forEach((card) => observer.observe(card));
+    return () => observer.disconnect();
+  }, [section, category, query, saved]);
   return (
     <main className={css.library}>
       <section className={css.hero}>
+        <Image className={css.academy} src="/academy.webp" width={2172} height={724} alt=""
+          sizes="(max-width: 730px) 850px, (max-width: 1160px) 970px, (max-width: 1620px) 84vw, 1360px"
+          fetchPriority="high" loading="eager" />
         <div className={css.container}>
           <div className={css.eyebrow}><Sparkle size={14} fill="currentColor" /> Witch Hat Atelier</div>
           <h1>Symbol Library</h1>
-          <p>Explore the signs and sigils that give magic its form.</p>
+          <p>Trace the signs and sigils behind Coco’s magic.</p>
           <div className={css.links}>
-            <Link className={css.primary} href="/draw"><Feather size={18} /> Open Workshop</Link>
-            <Link className={css.secondary} href="/prepare"><Swords size={18} /> Play Arena</Link>
+            <Link className={css.primary} href="/study?spell=watershot"><Feather size={18} /> Draw your first spell</Link>
+            <Link className={css.secondary} href="/journal" prefetch={false}><BookOpen size={18} /> Field Journal</Link>
           </div>
         </div>
       </section>
@@ -221,14 +252,14 @@ export default function SymbolBrowser() {
 
         {temporary && <p role="status">Storage unavailable. Bookmarks will last until you leave this page.</p>}
         <p className="sr-only" role="status">{filtered.length} symbols shown</p>
-        <ul className={css.grid}>
-          {filtered.map((entry) => (
-            <li className={css.plate} key={entry.key}>
+        <ul className={css.grid} ref={grid}>
+          {filtered.map((entry, i) => (
+            <li className={css.plate} key={entry.key} data-deferred={i >= 12 ? "" : undefined}>
               <button className={css.study} type="button" onClick={() => setSelected(entry)}
                 aria-label={"Study " + entry.name + " " + entry.kind} aria-haspopup="dialog">
                 <Mark entry={entry} />
                 <span className={css.name}>{entry.name}</span>
-                <span className={css.tag}>{entry.asset ? entry.kind : "Text only"}</span>
+                <span className={css.tag}>{entry.id === "region" ? "Diagram" : entry.asset ? entry.kind : "Text only"}</span>
               </button>
               <BookmarkButton entry={entry} saved={saved.includes(entry.key)} onToggle={() => toggle(entry.key)} />
             </li>

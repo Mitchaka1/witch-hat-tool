@@ -2,16 +2,20 @@
 
 import { useState, type ReactNode } from "react";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpen, CircleHelp, Feather, Swords } from "lucide-react";
-import OnboardingOverlay from "./OnboardingOverlay";
+import { BookOpen, CircleHelp, Feather, NotebookPen, PenTool, Swords } from "lucide-react";
 import css from "./Navigation.module.css";
+
+const OnboardingOverlay = dynamic(() => import("./OnboardingOverlay"));
 
 const routes = [
   { path: "/", label: "Library", icon: BookOpen },
+  { path: "/study", label: "Lessons", icon: PenTool },
   { path: "/draw", label: "Workshop", icon: Feather },
   { path: "/prepare", label: "Arena", icon: Swords },
+  { path: "/journal", label: "Journal", icon: NotebookPen },
 ];
 
 export default function OnboardingProvider({ children }: { children: ReactNode }) {
@@ -28,7 +32,7 @@ export default function OnboardingProvider({ children }: { children: ReactNode }
           </Link>
           <nav aria-label="Main navigation">
             {routes.map(({ path: href, label, icon: Icon }) => (
-              <Link key={href} href={href} aria-current={path === href ? "page" : undefined}>
+              <Link key={href} href={href} prefetch={false} aria-current={path === href ? "page" : undefined}>
                 <Icon size={19} aria-hidden />{label}
               </Link>
             ))}

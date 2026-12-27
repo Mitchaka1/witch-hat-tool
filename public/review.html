@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Spell Forge | Drawing demos</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; font: 16px/1.5 system-ui,sans-serif; color: #202238; background: #f7f0e2 }
+    header { background: #181925; color: #f9efdb; border-bottom: 2px solid #ba975a }
+    nav, main { margin: auto; width: min(92%,1200px) }
+    nav, .links { display:flex; align-items:center; flex-wrap:wrap; gap: 8px 22px }
+    nav { padding: 14px 0; justify-content:space-between }
+    nav a { text-decoration:none; padding: 7px 0; font-size:14px }
+    a { color: inherit; text-underline-offset: 4px }
+    a:hover { text-decoration: underline }
+    .brand { font: 24px Georgia,serif; display:flex; align-items:center; gap:10px }
+    main { padding:26px 0 48px }
+    h1,h2 { margin:0; font: normal clamp(32px,4vw,48px)/1.16 Georgia,serif }
+    h2 { font-size: 24px }
+    p { color:#625445; font-size:14px; margin:8px 0 18px }
+    .grid { display:grid; grid-template-columns: minmax(230px,31%) minmax(0,1fr); gap:24px; align-items:start }
+    article { background:#fffbf1; border:1px solid #cdb78e; border-radius:12px; padding:18px; box-shadow:0 6px 20px #4e351311 }
+    .gif { display:block; border-radius:6px; height:auto; width:100%; margin-bottom:14px }
+    .cta { display:inline-block; font-weight:600; font-size:14px; padding:11px 17px; background:#47345c; color:white; border-radius:7px; text-decoration:none }
+    .secondary { color:#775021; padding:10px 0; font-size:14px }
+    @media(max-width:760px) { .grid { grid-template-columns:1fr } article { padding:14px } .gif { max-width:390px; margin:0 auto 14px } .wide { max-width:none } nav { gap:2px } }
+  </style>
+</head>
+<body>
+  <header><nav>
+    <a class="brand" href="/"><img width="36" height="36" src="/forge.svg" alt="">Spell Forge</a>
+    <div class="links"><a href="/journal">Journal</a><a href="/study">Lessons</a><a href="/draw">Workshop</a><a href="/prepare">Arena</a><a href="/demo">Playthrough</a></div>
+  </nav></header>
+  <main>
+    <h1>Drawing demos</h1>
+    <p>These GIFs loop automatically. Open a lesson or the Workshop to draw your own seal.</p>
+    <div class="grid">
+      <article>
+        <h2>Watershot Seal</h2>
+        <p>Trace Water and Column, then close the ring and bind the page for 10 ink.</p>
+        <img class="gif" width="390" height="812" src="/review/watershot.gif" alt="Watershot lesson with two traced marks and a completed ring">
+        <div class="links"><a class="cta" href="/study">Try Watershot</a><a class="secondary" href="/review/watershot.gif">Open GIF</a></div>
+      </article>
+      <div style="display:grid;gap:24px">
+      <article>
+        <h2>Field Journal</h2>
+        <p>Open an episode note, identify the missing sigil and draw the result.</p>
+        <img class="gif wide" width="1160" height="900" src="/review/journal.gif" alt="Find the missing Water sigil and open its lesson">
+        <div class="links"><a class="cta" href="/journal">Open journal</a><a class="secondary" href="/review/journal.gif">Open GIF</a></div>
+      </article>
+      <article>
+        <h2>Fire recognition</h2>
+        <p>Follow the original vector guide, check the match and replace the freehand strokes with the upright Fire sigil.</p>
+        <img class="gif wide" width="1120" height="694" loading="lazy" src="/review/fire.gif" alt="Workshop matches an upright Fire drawing and inserts the vector">
+        <div class="links"><a class="cta" href="/draw?symbol=sigil-fire">Draw Fire</a><a class="secondary" href="/review/fire.gif">Open GIF</a></div>
+      </article>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

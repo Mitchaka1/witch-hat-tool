@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { scoreCircleQuality, type TracePoint } from "@/lib/circleQuality";
+import { qualityLabel, scoreCircleQuality, type TracePoint } from "@/lib/circleQuality";
 
 function circlePoints({
   radius = 100,
@@ -75,6 +75,53 @@ describe("scoreCircleQuality", () => {
   });
 
   const guide = { x: 140, y: 140, radius: 100 };
+
+  it("scores the same path consistently at uneven event densities", () => {
+    const points = circlePoints({ count: 24, wobble: 9 });
+    const uneven = points.flatMap((point, i) => {
+      const next = points[i + 1];
+      if (!next || i > 14) return [point];
+      return Array.from({ length: 40 }, (_, j) => ({
+        x: point.x + (next.x - point.x) * j / 40,
+        y: point.y + (next.y - point.y) * j / 40,
+      }));
+    });
+    expect(scoreCircleQuality(uneven, guide).score)
+      .toBeCloseTo(scoreCircleQuality(points, guide).score, 3);
+  });
+
+  it("allows touch wobble, a small correction and a slightly open finish", () => {
+    const points = circlePoints({ count: 64, wobble: 12, end: Math.PI * 1.94 });
+    points.splice(21, 0, points[19], points[20]);
+    const touch = points.map(({ x, y }) => ({
+      x: Math.round(x * 0.8) + 4, y: Math.round(y * 0.8) - 3,
+    }));
+    expect(scoreCircleQuality(touch, { x: 112, y: 112, radius: 80 }).acceptable).toBe(true);
+    expect(scoreCircleQuality(circlePoints({ end: 2.05 * Math.PI }), guide).acceptable).toBe(true);
+  });
+
+  it("never awards usable scores for extra laps, retracing, skips or spirals", () => {
+    const ring = circlePoints();
+    const back = ring.slice(30, 45);
+    const spiral = ring.map(({ x, y }, i) => {
+      const scale = 0.85 + 0.3 * i / (ring.length - 1);
+      return { x: 140 + (x - 140) * scale, y: 140 + (y - 140) * scale };
+    });
+    for (const path of [
+      [...ring, ...ring],
+      [...ring.slice(0, 45), ...back.slice().reverse(), ...ring.slice(30)],
+      [...ring.slice(0, 75), ring[0]],
+      ring.slice(0, 85),
+      spiral,
+      [...spiral, spiral[0]],
+    ]) {
+      for (const target of [guide, undefined]) {
+        const result = scoreCircleQuality(path, target);
+        expect(result.acceptable).toBe(false);
+        expect(qualityLabel(result.score)).toBe("Unstable");
+      }
+    }
+  });
 
   it("scores the actual ring, not a circle elsewhere on the page", () => {
     for (const points of [

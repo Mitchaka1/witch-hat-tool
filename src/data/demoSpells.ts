@@ -48,8 +48,7 @@ export type SpellDefinition = {
   qualityScaling: QualityScaling;
 };
 
-const sourceUrl =
-  "https://witchhatatelier.telepedia.net/wiki/Signs_Explained";
+const wiki = "https://witchhatatelier.telepedia.net/wiki/";
 
 const components = {
   fire: {
@@ -106,7 +105,7 @@ const components = {
     name: "Region",
     kind: "sign",
     assetPath: "/vectors/signs/Region_Sign_Demo.svg",
-    role: "Constrains the launch area so the projectile forms cleanly.",
+    role: "The marks on either side narrow the area where the flame appears.",
   },
   levitation: {
     id: "levitation",
@@ -127,7 +126,7 @@ const components = {
     name: "Crush",
     kind: "sign",
     assetPath: "/vectors/signs/Crush.svg",
-    role: "Inverted Crush temporarily reforms loose sand into the cage.",
+    role: "Crushing breaks the stone down into sand. The index and spell page disagree on inversion.",
   },
 } as const satisfies Record<string, LibraryComponent>;
 
@@ -149,9 +148,9 @@ export const demoSpells = [
       "Shoots a fast fire bolt toward the aim direction. Precision improves its damage, size, and speed.",
     shortEffect: "Fast damage bolt",
     accent: "#ef6a3a",
-    librarySourceUrl: sourceUrl,
+    librarySourceUrl: wiki + "Flame_Shot_Seal",
     formationDescription:
-      "Fire supplies the flame, Column drives it forward, and Region stabilizes the launch boundary.",
+      "Set Fire low in the ring. One long Column carries the flame forward, with Region marks on both sides to narrow its path.",
     libraryComponents: [
       components.fire,
       components.column,
@@ -183,9 +182,9 @@ export const demoSpells = [
       "Launches a water pulse that deals light damage and pushes the enemy away.",
     shortEffect: "Light hit, heavy push",
     accent: "#48b7d8",
-    librarySourceUrl: sourceUrl,
+    librarySourceUrl: wiki + "Watershot_Seal",
     formationDescription:
-      "Water forms the pulse while Column sends it outward as a compact, forceful shot.",
+      "Equal Columns around Water send a stream straight up. Lengthen one and the stream leans toward it.",
     libraryComponents: [components.water, components.column],
     qualityScaling: {
       damage: true,
@@ -213,9 +212,9 @@ export const demoSpells = [
       "Raises a temporary water platform at the aimed location for escape or elevation.",
     shortEffect: "Create rising terrain",
     accent: "#5ed1d6",
-    librarySourceUrl: sourceUrl,
+    librarySourceUrl: wiki + "Rising_Platform_of_Water",
     formationDescription:
-      "Water supplies the platform, Column gives it vertical direction, and Levitation holds it aloft.",
+      "Pair outward Columns with horizontal Levitation signs around Water. The surge lifts the object carrying the seal.",
     libraryComponents: [
       components.water,
       components.column,
@@ -247,9 +246,9 @@ export const demoSpells = [
       "Forms a temporary wall that pushes enemies away and disperses hostile projectiles.",
     shortEffect: "Deflect and repel",
     accent: "#a5dfb5",
-    librarySourceUrl: sourceUrl,
+    librarySourceUrl: wiki + "Wall_of_Wind",
     formationDescription:
-      "Wind moves the air, Column raises it into a wall, and Convergence keeps the barrier coherent.",
+      "Place inverted Columns ahead of Wind and Convergence behind it. This study leaves out a semicircular mark whose role is unclear.",
     libraryComponents: [
       components.wind,
       components.column,
@@ -281,9 +280,9 @@ export const demoSpells = [
       "Creates a grounding sand field that slows and briefly binds an enemy.",
     shortEffect: "Area slow and bind",
     accent: "#d1a85d",
-    librarySourceUrl: sourceUrl,
+    librarySourceUrl: wiki + "Sand_Cage",
     formationDescription:
-      "Earth gathers nearby sand, Column raises it, and inverted Crush reforms it into a cage.",
+      "The sources disagree on inversion. This study follows the spell page: Earth, Crush and two pairs of opposing Columns. Unidentified marks are omitted.",
     libraryComponents: [
       components.earth,
       components.column,
@@ -315,9 +314,9 @@ export const demoSpells = [
       "Wraps the caster in a current that improves running speed, jump height, and air control.",
     shortEffect: "Movement and jump boost",
     accent: "#93e0c2",
-    librarySourceUrl: sourceUrl,
+    librarySourceUrl: wiki + "Sylph_Shoes_Seal",
     formationDescription:
-      "Wind Underfoot provides support, Levitation lightens each step, and Convergence anchors the current to the caster.",
+      "Alternate Levitation and Convergence around Wind Underfoot. Each sole bears half of the seal. Touching them together closes it.",
     libraryComponents: [
       components.windUnderfoot,
       components.levitation,
@@ -349,9 +348,9 @@ export const demoSpells = [
       "Fires an immediate straight beam through the aimed point.",
     shortEffect: "Instant piercing beam",
     accent: "#f7df79",
-    librarySourceUrl: sourceUrl,
+    librarySourceUrl: wiki + "Light_Beacon",
     formationDescription:
-      "Light supplies the luminous medium and Column focuses it into a direct beam.",
+      "Columns around Light make an upward beacon. The arena turns that steady light into an aimed attack.",
     libraryComponents: [components.light, components.column],
     qualityScaling: {
       damage: true,
@@ -379,9 +378,9 @@ export const demoSpells = [
       "Launches a slow, unstable fireball that bursts into a damaging explosion on contact.",
     shortEffect: "Heavy explosive orb",
     accent: "#f1913d",
-    librarySourceUrl: sourceUrl,
+    librarySourceUrl: wiki + "Pyreball_Seal",
     formationDescription:
-      "Fire creates the burning mass while Levitation suspends it long enough to launch and burst.",
+      "Balance Levitation signs around Fire to float a flame above the surface. The explosive launch is an arena rule.",
     libraryComponents: [components.fire, components.levitation],
     qualityScaling: {
       damage: true,

@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import {
   BookOpen,
   ClipboardPaste,
@@ -38,9 +39,11 @@ import {
   useState,
 } from "react";
 import signsData from "@/data/signs.json";
-import { inkDistance } from "@/lib/inkDistance";
+import { smoothStroke } from "@/lib/smoothStroke";
+import { compareSignatures, prepareSignature, SIGNATURE_SIZE, type InkSignature } from "@/lib/sparseScoring";
 import sigilsData from "@/data/sigils.json";
 import styles from "./Workshop.module.css";
+import { fitWorkshopRing, inkBelongsToRing, insideRing, replacementInk } from "@/lib/workshopGeometry";
 
 type SymbolType = "sign" | "sigil";
 
@@ -74,16 +77,15 @@ type SymbolReference = {
   assetPath: string | null;
 };
 
-type PreparedReference = SymbolReference & {
-  signature: Uint8Array<ArrayBufferLike>;
-  distanceMap: Uint8Array<ArrayBufferLike>;
-  inkPixels: number;
+type PreparedReference = SymbolReference & InkSignature & {
+  inkBounds: { minX: number; minY: number; maxX: number; maxY: number };
 };
 
 type MatchResult = PreparedReference & {
   score: number;
   detectedRotation: number;
   scoreMargin?: number;
+  ambiguous?: boolean;
 };
 
 type Point = {
@@ -256,10 +258,12 @@ type InteractionState =
     };
 
 const CANVAS_SIZE = 512;
-const SIGNATURE_SIZE = 64;
+// Keep the logical page and recognition surfaces small; oversample display ink.
+const DISPLAY_SCALE = 2;
 const MATCH_THRESHOLD = 0.42;
-const LIVE_MATCH_DELAY = 160;
-const MAX_DISTANCE = 16;
+const LIVE_MATCH_DELAY = 100;
+const WORK_SLICE_MS = 6;
+const REFERENCE_BATCH_SIZE = 8;
 const DRAW_LINE_WIDTH = 18;
 const ERASER_LINE_WIDTH = 42;
 const CIRCLE_LINE_WIDTH = 16;
@@ -275,7 +279,9 @@ const PASTE_STEP = 64;
 const IMPORT_MATCH_THRESHOLD = 0.48;
 const IMPORT_MATCH_MARGIN = 0.08;
 const MIN_IMPORT_PIXELS = 18;
-const ROTATION_MATCH_STEPS = Array.from({ length: 24 }, (_, index) => index * 15);
+// Test the smallest turn first in either direction, so symmetric matches stay upright.
+const ROTATION_MATCH_STEPS = Array.from({ length: 24 }, (_, index) => index * 15)
+  .sort((a, b) => Math.min(a, 360 - a) - Math.min(b, 360 - b));
 const IMPORT_MATCH_MAX_SIZE = 170;
 const IMPORT_MATCH_MAX_PIXELS = 5200;
 const IMPORT_COMPONENT_MAX_SIZE = 300;
@@ -288,7 +294,7 @@ const ERASER_CURSOR =
   'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2732%27 height=%2732%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M8 21 20 9l6 6-12 12H8z%27 fill=%27%23ffffff%27 stroke=%27%23171717%27 stroke-width=%272%27/%3E%3Cpath d=%27M15 14l6 6%27 stroke=%27%23171717%27 stroke-width=%272%27/%3E%3C/svg%3E") 9 23, crosshair';
 
 const references: SymbolReference[] = [
-  ...(signsData.signs as RawSign[]).map<SymbolReference>((sign) => ({
+  ...(signsData.signs as RawSign[]).filter((sign) => sign.id !== "region").map<SymbolReference>((sign) => ({
     id: sign.id,
     name: sign.name,
     type: "sign",
@@ -313,10 +319,7 @@ function cleanText(value?: string) {
 }
 
 function signAssetPath(sign: RawSign) {
-  const fileName =
-    sign.vector?.suggestedFileName === "Region.svg"
-      ? "Region_Sign_Demo.svg"
-      : sign.vector?.suggestedFileName;
+  const fileName = sign.vector?.suggestedFileName;
 
   return fileName ? `/vectors/signs/${fileName}` : null;
 }
@@ -370,24 +373,24 @@ function createCanvas(size = SIGNATURE_SIZE) {
   return canvas;
 }
 
-function signatureFromCanvas(source: HTMLCanvasElement) {
-  const sourceContext = source.getContext("2d", { willReadFrequently: true });
+type SignatureSurface = {
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
+  normalizedContext: CanvasRenderingContext2D;
+};
 
-  if (!sourceContext) {
-    return null;
-  }
+function createSignatureSurface(size: number): SignatureSurface | null {
+  const canvas = createCanvas(size);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  const normalizedContext = createCanvas().getContext("2d", { willReadFrequently: true });
+  return context && normalizedContext ? { canvas, context, normalizedContext } : null;
+}
 
-  const sourceData = sourceContext.getImageData(0, 0, source.width, source.height);
-  const bounds = inkBounds(sourceData.data, source.width, source.height);
+function signatureFromCanvas({ canvas, context, normalizedContext }: SignatureSurface) {
+  const sourceData = context.getImageData(0, 0, canvas.width, canvas.height);
+  const bounds = inkBounds(sourceData.data, canvas.width, canvas.height);
 
   if (!bounds) {
-    return null;
-  }
-
-  const normalized = createCanvas();
-  const normalizedContext = normalized.getContext("2d", { willReadFrequently: true });
-
-  if (!normalizedContext) {
     return null;
   }
 
@@ -402,7 +405,7 @@ function signatureFromCanvas(source: HTMLCanvasElement) {
   normalizedContext.fillStyle = "#ffffff";
   normalizedContext.fillRect(0, 0, SIGNATURE_SIZE, SIGNATURE_SIZE);
   normalizedContext.drawImage(
-    source,
+    canvas,
     bounds.minX,
     bounds.minY,
     width,
@@ -420,7 +423,6 @@ function signatureFromCanvas(source: HTMLCanvasElement) {
     SIGNATURE_SIZE,
   ).data;
   const signature = new Uint8Array(SIGNATURE_SIZE * SIGNATURE_SIZE);
-  let inkPixels = 0;
 
   for (let index = 0; index < signature.length; index += 1) {
     const pixelIndex = index * 4;
@@ -432,45 +434,15 @@ function signatureFromCanvas(source: HTMLCanvasElement) {
 
     if (alpha > 24 && darkness > 35) {
       signature[index] = 1;
-      inkPixels += 1;
     }
   }
 
   return {
-    signature,
-    distanceMap: inkDistance(signature, SIGNATURE_SIZE, MAX_DISTANCE),
-    inkPixels,
+    inkBounds: bounds,
+    ...prepareSignature(signature),
   };
 }
 
-function signatureFromMarks(marks: Mark[], unrotateDegrees = 0) {
-  const canvas = createCanvas(CANVAS_SIZE);
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-
-  if (!context) {
-    return null;
-  }
-
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-
-  const bounds = marksBounds(marks);
-  const center = bounds
-    ? {
-        x: (bounds.minX + bounds.maxX) / 2,
-        y: (bounds.minY + bounds.maxY) / 2,
-      }
-    : CANVAS_CENTER;
-
-  context.save();
-  context.translate(center.x, center.y);
-  context.rotate((-unrotateDegrees * Math.PI) / 180);
-  context.translate(-center.x, -center.y);
-  drawSymbolMarks(context, marks);
-  context.restore();
-
-  return signatureFromCanvas(canvas);
-}
 
 function inkBounds(data: Uint8ClampedArray, width: number, height: number) {
   let minX = width;
@@ -496,130 +468,115 @@ function inkBounds(data: Uint8ClampedArray, width: number, height: number) {
   return maxX >= 0 ? { minX, minY, maxX, maxY } : null;
 }
 
-function compareSignatures(
-  drawing: {
-    signature: Uint8Array<ArrayBufferLike>;
-    distanceMap: Uint8Array<ArrayBufferLike>;
-    inkPixels: number;
-  },
-  reference: PreparedReference,
-) {
-  let overlap = 0;
-  let union = 0;
-  let drawingDistance = 0;
-  let referenceDistance = 0;
+async function rankMatches(
+  marks: Mark[],
+  references: PreparedReference[],
+  lineWidth: number,
+  cancelled?: () => boolean,
+): Promise<MatchResult[]> {
+  const bounds = marksBounds(marks);
+  if (!bounds || !references.length) return [];
 
-  for (let index = 0; index < drawing.signature.length; index += 1) {
-    const drawn = drawing.signature[index] === 1;
-    const stored = reference.signature[index] === 1;
-
-    if (drawn && stored) {
-      overlap += 1;
-    }
-
-    if (drawn || stored) {
-      union += 1;
-    }
-
-    if (drawn) {
-      drawingDistance += Math.min(reference.distanceMap[index], MAX_DISTANCE);
-    }
-
-    if (stored) {
-      referenceDistance += Math.min(drawing.distanceMap[index], MAX_DISTANCE);
-    }
-  }
-
-  const overlapScore = union === 0 ? 0 : overlap / union;
-  const drawingFit =
-    drawing.inkPixels === 0
-      ? 0
-      : 1 - drawingDistance / (drawing.inkPixels * MAX_DISTANCE);
-  const referenceFit =
-    reference.inkPixels === 0
-      ? 0
-      : 1 - referenceDistance / (reference.inkPixels * MAX_DISTANCE);
-  const sizeRatio =
-    Math.min(drawing.inkPixels, reference.inkPixels) /
-    Math.max(drawing.inkPixels, reference.inkPixels);
-
-  return Math.max(
-    0,
-    drawingFit * 0.36 + referenceFit * 0.36 + overlapScore * 0.18 + sizeRatio * 0.1,
-  );
-}
-
-function drawingSignatureVariants(marks: Mark[]) {
-  const variants: Array<{
-    rotation: number;
-    drawing: NonNullable<ReturnType<typeof signatureFromMarks>>;
-  }> = [];
-
+  // Reuse a tight, centered surface so rotations near the edge don't clip.
+  const span = Math.ceil(Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) + lineWidth + 2);
+  if (!Number.isFinite(span)) return [];
+  const size = Math.min(span, CANVAS_SIZE);
+  const surface = createSignatureSurface(size);
+  if (!surface) return [];
+  const { context } = surface;
+  const ranked = references.map((reference) => ({ ...reference, score: 0, detectedRotation: 0 }));
+  let sliceStart = performance.now();
   for (const rotation of ROTATION_MATCH_STEPS) {
-    const drawing = signatureFromMarks(marks, rotation);
-
-    if (drawing) {
-      variants.push({
-        rotation,
-        drawing,
-      });
+    if (performance.now() - sliceStart >= WORK_SLICE_MS) {
+      await waitForPaint();
+      sliceStart = performance.now();
     }
-  }
+    if (cancelled?.()) return [];
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, size, size);
+    context.save();
+    context.translate(size / 2, size / 2);
+    if (span > size) context.scale(size / span, size / span);
+    context.rotate((-rotation * Math.PI) / 180);
+    context.translate(-(bounds.minX + bounds.maxX) / 2, -(bounds.minY + bounds.maxY) / 2);
+    drawSymbolMarks(context, marks, lineWidth);
+    context.restore();
 
-  return variants;
-}
-
-function bestRotatedMatchScoreFromVariants(
-  variants: ReturnType<typeof drawingSignatureVariants>,
-  reference: PreparedReference,
-) {
-  let bestScore = 0;
-  let bestRotation = 0;
-
-  for (const variant of variants) {
-    if (variant.drawing.inkPixels < 12) {
+    const drawing = signatureFromCanvas(surface);
+    if (!drawing || drawing.inkIndices.length < 12) {
+      if (rotation === 0) return [];
       continue;
     }
+    for (const match of ranked) {
+      const score = compareSignatures(drawing, match);
+      // Ignore tiny rasterization differences between equivalent orientations.
+      if (score > match.score + 0.002) {
+        match.score = score;
+        match.detectedRotation = canonicalRotation(match, rotation);
+      }
+    }
+  }
+  return ranked.sort((a, b) => b.score - a.score);
+}
 
-    const score = compareSignatures(variant.drawing, reference);
+function canonicalRotation(reference: SymbolReference, degrees: number) {
+  // Traced artwork is slightly asymmetric. Raster noise can otherwise turn
+  // the same upright triangle by 120 or 240 degrees when replacing ink.
+  if (reference.type !== "sigil") return degrees;
+  const period = reference.id === "fire" ? 120 : reference.id === "light" ? 90
+    : reference.id === "water" || reference.id === "wind" ? 180 : 360;
+  const angle = degrees % period;
+  return angle > period / 2 ? angle + 360 - period : angle;
+}
 
-    if (score > bestScore) {
-      bestScore = score;
-      bestRotation = variant.rotation;
+// Retain only a complete index, never the decoded images or scratch canvases.
+let completedReferences: PreparedReference[] | undefined;
+
+async function prepareReferences(cancelled: () => boolean): Promise<PreparedReference[]> {
+  if (completedReferences) return completedReferences;
+  await waitForPaint();
+  if (cancelled()) return [];
+  const surface = createSignatureSurface(CANVAS_SIZE);
+  if (!surface) return [];
+  const { context } = surface;
+
+  const assets = references.filter(
+    (item): item is SymbolReference & { assetPath: string } => Boolean(item.assetPath),
+  );
+  const prepared: PreparedReference[] = [];
+  let sliceStart = performance.now();
+  for (let start = 0; start < assets.length; start += REFERENCE_BATCH_SIZE) {
+    const batch = assets.slice(start, start + REFERENCE_BATCH_SIZE);
+    const images = await Promise.all(batch.map(({ assetPath }) => decodeImage(assetPath).catch(() => null)));
+    for (const [index, image] of images.entries()) {
+      if (cancelled()) return [];
+      if (!image) continue;
+      if (performance.now() - sliceStart >= WORK_SLICE_MS) {
+        await waitForPaint();
+        if (cancelled()) return [];
+        sliceStart = performance.now();
+      }
+      try {
+        const size = Math.min(image.naturalWidth || CANVAS_SIZE, image.naturalHeight || CANVAS_SIZE);
+        const x = ((image.naturalWidth || CANVAS_SIZE) - size) / 2;
+        const y = ((image.naturalHeight || CANVAS_SIZE) - size) / 2;
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+        context.drawImage(image, x, y, size, size, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
+        const signature = signatureFromCanvas(surface);
+        if (signature) prepared.push({ ...batch[index], ...signature });
+      } catch {
+        // A broken vector must not prevent the remaining symbols from loading.
+        continue;
+      }
     }
   }
 
-  return {
-    score: bestScore,
-    detectedRotation: bestRotation,
-  };
-}
-
-async function loadReference(reference: SymbolReference, cache: Map<string, HTMLImageElement>): Promise<PreparedReference | null> {
-  if (!reference.assetPath) {
-    return null;
+  // Development assets and canvas implementations can change between mounts.
+  if (process.env.NODE_ENV === "production" && prepared.length === assets.length) {
+    completedReferences = prepared;
   }
-
-  const image = await cachedImage(reference.assetPath, cache);
-
-  const canvas = createCanvas(CANVAS_SIZE);
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-
-  if (!context) {
-    return null;
-  }
-
-  const size = Math.min(image.naturalWidth || CANVAS_SIZE, image.naturalHeight || CANVAS_SIZE);
-  const x = ((image.naturalWidth || CANVAS_SIZE) - size) / 2;
-  const y = ((image.naturalHeight || CANVAS_SIZE) - size) / 2;
-
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-  context.drawImage(image, x, y, size, size, 0, 0, CANVAS_SIZE, CANVAS_SIZE);
-
-  const signature = signatureFromCanvas(canvas);
-
-  return signature ? { ...reference, ...signature } : null;
+  return prepared;
 }
 
 function symbolId() {
@@ -681,17 +638,15 @@ function marksBounds(marks: Mark[]) {
   return { minX, minY, maxX, maxY };
 }
 
-function replacementRect(marks: Mark[]) {
+function replacementRect(marks: Mark[], lineWidth = DRAW_LINE_WIDTH) {
   const bounds = marksBounds(marks);
 
   if (!bounds) {
     return null;
   }
 
-  const padding = DRAW_LINE_WIDTH * 1.8;
-  const width = bounds.maxX - bounds.minX + padding * 2;
-  const height = bounds.maxY - bounds.minY + padding * 2;
-  const size = Math.max(36, Math.min(CANVAS_SIZE, Math.max(width, height)));
+  const span = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY);
+  const size = Math.max(36, Math.min(CANVAS_SIZE, span + lineWidth));
   const centerX = (bounds.minX + bounds.maxX) / 2;
   const centerY = (bounds.minY + bounds.maxY) / 2;
 
@@ -733,7 +688,7 @@ function findContainingCircle(
 
   return circles
     .filter((circle) => circle.id !== ignoredCircleId)
-    .filter((circle) => Math.hypot(point.x - circle.center.x, point.y - circle.center.y) < circle.radius)
+    .filter((circle) => insideRing(point, circle.sourceStroke))
     .sort((left, right) => left.radius - right.radius)[0]?.id;
 }
 
@@ -775,18 +730,30 @@ function reparentCircles(circles: CircleComponent[]) {
 }
 
 function symbolParentId(symbol: DrawnSymbol, circles: CircleComponent[]) {
+  if (!circles.length) return undefined;
+  const { marks, penWidth } = symbol.replacement
+    ? replacementInk(
+        symbol.replacement.reference.signature,
+        symbolCenter(symbol)!,
+        symbol.replacement.rect.size * symbol.scale,
+        symbol.rotation,
+      )
+    : { marks: symbol.marks, penWidth: symbol.imported ? IMPORT_LINE_WIDTH : DRAW_LINE_WIDTH };
+  const belongs = (circle: CircleComponent) => inkBelongsToRing(
+    marks, circle.sourceStroke, penWidth, circle.imported ? IMPORT_LINE_WIDTH : CIRCLE_LINE_WIDTH,
+  );
+  // A mark inside a seal should not change owner just because it grazes
+  // another boundary. Only fall back to attachment for exterior marks.
   const center = symbolCenter(symbol);
-  const explicitParent = circles.find((circle) => circle.id === symbol.parentCircleId);
-
-  if (
-    center &&
-    explicitParent &&
-    distanceBetween(center, explicitParent.center) < explicitParent.radius
-  ) {
-    return explicitParent.id;
-  }
-
-  return findContainingCircle(center, circles);
+  const candidates = circles.map((circle) => ({
+    circle, contains: center && insideRing(center, circle.sourceStroke),
+    preferred: circle.id === symbol.parentCircleId,
+  }));
+  return candidates.sort((a, b) =>
+    Number(b.contains) - Number(a.contains) ||
+    Number(b.preferred) - Number(a.preferred) ||
+    a.circle.radius - b.circle.radius
+  ).find(({ circle }) => belongs(circle))?.circle.id;
 }
 
 function relativeToCircle(point: Point | null, circle?: CircleComponent) {
@@ -960,54 +927,13 @@ function symbolOrientationGeometry(symbol: DrawnSymbol, parent?: CircleComponent
 }
 
 function fitCircleFromStroke(stroke: Stroke): CircleComponent | null {
-  if (stroke.length < 12) {
-    return null;
-  }
-
-  const minX = Math.min(...stroke.map((point) => point.x));
-  const maxX = Math.max(...stroke.map((point) => point.x));
-  const minY = Math.min(...stroke.map((point) => point.y));
-  const maxY = Math.max(...stroke.map((point) => point.y));
-  const center = {
-    x: (minX + maxX) / 2,
-    y: (minY + maxY) / 2,
-  };
-  const distances = stroke.map((point) => Math.hypot(point.x - center.x, point.y - center.y));
-  const radius =
-    distances.reduce((total, distance) => total + distance, 0) / distances.length;
-  const variance =
-    distances.reduce((total, distance) => total + (distance - radius) ** 2, 0) /
-    distances.length;
-  const radialStdDev = Math.sqrt(variance);
-  const radialScore = Math.max(0, 1 - radialStdDev / Math.max(1, radius) * 2.4);
-  const first = stroke[0];
-  const last = stroke[stroke.length - 1];
-  const closureDistance = distanceBetween(first, last);
-  const closureScore = Math.max(0, 1 - closureDistance / Math.max(18, radius * 0.22));
-  const sampledAngles = new Set(
-    stroke.map((point) =>
-      Math.floor((((Math.atan2(point.y - center.y, point.x - center.x) * 180) / Math.PI + 360) % 360) / 8),
-    ),
-  );
-  const coverageScore = Math.min(1, sampledAngles.size / 42);
-  const perfection = Math.max(
-    0,
-    Math.min(1, radialScore * 0.62 + coverageScore * 0.2 + closureScore * 0.18),
-  );
-  const closed =
-    closureDistance <= Math.max(28, radius * 0.32) &&
-    coverageScore > 0.66 &&
-    radialScore > 0.28;
-
+  const fit = fitWorkshopRing(stroke, CIRCLE_LINE_WIDTH);
+  if (!fit) return null;
   return {
     id: "circle-draft",
-    center,
-    radius,
+    ...fit,
     rotation: 0,
-    perfection,
     sourceStroke: stroke,
-    closed,
-    sealed: closed,
   };
 }
 
@@ -1591,8 +1517,10 @@ function canvasPointFromClient(
     return null;
   }
 
-  const rect = canvas.getBoundingClientRect();
+  return pointInRect(clientX, clientY, canvas.getBoundingClientRect());
+}
 
+function pointInRect(clientX: number, clientY: number, rect: DOMRect) {
   return {
     x: ((clientX - rect.left) / rect.width) * CANVAS_SIZE,
     y: ((clientY - rect.top) / rect.height) * CANVAS_SIZE,
@@ -1617,12 +1545,15 @@ function practiceKey(reference: SymbolReference) {
 
 export default function DrawingIdentifier({ initialPractice }: { initialPractice?: string }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewRef = useRef<HTMLCanvasElement | null>(null);
+  const frameRef = useRef<number | null>(null);
   const canvasViewportRef = useRef<HTMLDivElement | null>(null);
-  const drawingRef = useRef(false);
+  const drawingRef = useRef<DrawingSnapshot | null>(null);
+  const [isDrawing, setIsDrawing] = useState(false);
   const pointerRef = useRef<number | null>(null);
   const panRef = useRef<Point | null>(null);
   const movedRef = useRef(false);
-  const activeStrokeRef = useRef<Stroke>([]);
+  const activeStrokeRef = useRef<Stroke[]>([]);
   const interactionRef = useRef<InteractionState | null>(null);
   const activeSymbolIdRef = useRef<string | null>(null);
   const selectedCircleIdRef = useRef<string | null>(null);
@@ -1632,7 +1563,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   const insertCountRef = useRef(0);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const glowTimeoutsRef = useRef<number[]>([]);
-  const preparedRef = useRef<PreparedReference[]>([]);
+  const referencePreparation = useRef<Promise<PreparedReference[]> | null>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [symbols, setSymbols] = useState<DrawnSymbol[]>([]);
   const [circles, setCircles] = useState<CircleComponent[]>([]);
@@ -1648,10 +1579,12 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   const [practice, setPractice] = useState(initialPractice);
   const [guideVisible, setGuideVisible] = useState(true);
   const [isReady, setIsReady] = useState(false);
-  const [matchSet, setMatchSet] = useState<{ id: string; items: MatchResult[] } | null>(null);
-  const setMatches = useCallback((items: MatchResult[]) => {
-    setMatchSet(activeSymbolId && items.length ? { id: activeSymbolId, items } : null);
-  }, [activeSymbolId]);
+  const matchRun = useRef<symbol | null>(null);
+  const [matchSet, setMatchSet] = useState<{
+    marks: Mark[];
+    type: typeof activeType;
+    items: MatchResult[];
+  } | null>(null);
   const [preparedSymbols, setPreparedSymbols] = useState<PreparedReference[]>([]);
   const [clipboard, setClipboard] = useState<ClipboardPayload | null>(null);
   const [glowingCircleIds, setGlowingCircleIds] = useState<Set<string>>(new Set());
@@ -1690,17 +1623,9 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     () => circles.find((circle) => circle.id === selectedCircleId),
     [circles, selectedCircleId],
   );
-  const spellSnapshot = useMemo(
-    () => buildSpellSnapshot(symbols, circles, importedInkLayers),
-    [circles, importedInkLayers, symbols],
-  );
-  const spellGrammarText = useMemo(
-    () => readableSpellGrammar(spellSnapshot),
-    [spellSnapshot],
-  );
 
-  const filteredMatches = activeSymbol && matchSet?.id === activeSymbol.id
-    ? matchSet.items.filter((match) => activeType === "all" || match.type === activeType)
+  const filteredMatches = !isDrawing && activeSymbol && matchSet?.marks === activeSymbol.marks && matchSet.type === activeType
+    ? matchSet.items
     : [];
   const shelfSymbols = preparedSymbols.filter(
     (reference) => (activeType === "all" || reference.type === activeType) &&
@@ -1715,60 +1640,35 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   const hasSelection = selectedCount > 0;
 
   const updateMatches = useCallback(
-    (mode: "live" | "manual") => {
-      if (!activeSymbol || preparedRef.current.length === 0) {
-        return;
-      }
-
-      const drawingCanvas = createCanvas(CANVAS_SIZE);
-      drawMarks(drawingCanvas, activeSymbol.marks, false);
-      const drawing = signatureFromCanvas(drawingCanvas);
-
-      if (!drawing || drawing.inkPixels < 12) {
-        setMatches([]);
-        setStatus("Draw a little more ink in the active symbol to see suggestions.");
-        return;
-      }
-
-      const drawingVariants = drawingSignatureVariants(activeSymbol.marks);
-      const nextMatches = preparedRef.current
-        .filter((reference) => activeType === "all" || reference.type === activeType)
-        .map((reference) => {
-          const best = bestRotatedMatchScoreFromVariants(drawingVariants, reference);
-
-          return {
-            ...reference,
-            ...best,
-          };
-        })
-        .sort((left, right) => right.score - left.score)
-        .slice(0, 6);
-
-      setMatches(nextMatches);
-      if (mode === "manual") setStatus("Matches refreshed.");
+    async (mode: "live" | "manual") => {
+      if (!activeSymbol || drawingRef.current || !preparedSymbols.length) return;
+      const run = Symbol();
+      matchRun.current = run;
+      const cancelled = () => Boolean(drawingRef.current) || run !== matchRun.current;
+      const ranked = await rankMatches(
+        activeSymbol.marks,
+        preparedSymbols.filter((reference) => activeType === "all" || reference.type === activeType),
+        activeSymbol.imported ? IMPORT_LINE_WIDTH : DRAW_LINE_WIDTH,
+        cancelled,
+      );
+      if (cancelled()) return;
+      setMatchSet({ marks: activeSymbol.marks, type: activeType, items: ranked.slice(0, 6) });
+      if (!ranked.length) setStatus("Draw a little more ink in the active symbol to see suggestions.");
+      else if (mode === "manual") setStatus("Matches refreshed.");
     },
-    [activeSymbol, activeType, setMatches],
+    [activeSymbol, activeType, preparedSymbols],
   );
 
   useEffect(() => {
     let cancelled = false;
-
-    async function prepareReferences() {
-      await waitForPaint();
-      if (cancelled) return;
-      const loaded = await Promise.all(references.map((reference) =>
-        loadReference(reference, imageCacheRef.current).catch(() => null),
-      ));
-      const prepared = loaded.filter((item): item is PreparedReference => Boolean(item));
-
+    const preparation = prepareReferences(() => cancelled);
+    referencePreparation.current = preparation;
+    void preparation.then((prepared) => {
       if (!cancelled) {
-        preparedRef.current = prepared;
         setPreparedSymbols(prepared);
         setIsReady(true);
       }
-    }
-
-    void prepareReferences();
+    });
 
     return () => {
       cancelled = true;
@@ -1813,6 +1713,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
 
   useEffect(() => {
     return () => {
+      if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
       for (const timeoutId of glowTimeoutsRef.current) {
         window.clearTimeout(timeoutId);
       }
@@ -1820,24 +1721,28 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   }, []);
 
   useEffect(() => {
-    if (!isReady || !activeSymbol || importState) {
+    if (!isReady || !activeSymbol || importState || isDrawing || panel !== "matches") {
       return;
     }
 
     const timeoutId = window.setTimeout(() => {
-      updateMatches("live");
+      void updateMatches("live");
     }, LIVE_MATCH_DELAY);
 
     return () => {
       window.clearTimeout(timeoutId);
+      matchRun.current = null;
     };
-  }, [activeSymbol, isReady, importState, updateMatches]);
+  }, [activeSymbol, isDrawing, isReady, importState, panel, updateMatches]);
 
-  function rememberDrawing() {
-    const snapshot = {
+  function drawingSnapshot(): DrawingSnapshot {
+    return {
       symbols, circles, importedInkLayers, selectedSymbolIds, selectedCircleIds,
       activeSymbolId, selectedCircleId,
     };
+  }
+
+  function rememberDrawing(snapshot = drawingSnapshot()) {
     setHistory((previous) => [...previous.slice(-39), snapshot]);
   }
 
@@ -1860,7 +1765,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   function startNewSymbol() {
     setSingleSelection(null);
     chooseTool("pen");
-    setMatches([]);
+    setMatchSet(null);
     setStatus("Start drawing the next symbol.");
   }
 
@@ -1942,7 +1847,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     setSelectedCircleId(null);
     setSelectedSymbolIds(new Set());
     setSelectedCircleIds(new Set());
-    setMatches([]);
+    setMatchSet(null);
     setStatus("Erased ink.");
   }
 
@@ -1956,9 +1861,6 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
 
     if (event.button === 2) {
       event.preventDefault();
-      drawingRef.current = false;
-      activeStrokeRef.current = [];
-      interactionRef.current = null;
       selectComponentAt(point);
       return;
     }
@@ -1973,7 +1875,8 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     }
     pointerRef.current = event.pointerId;
     movedRef.current = false;
-    drawingRef.current = true;
+    drawingRef.current = drawingSnapshot();
+    setIsDrawing(true);
 
     if (toolMode === "pan") {
       panRef.current = { x: event.clientX, y: event.clientY };
@@ -1988,7 +1891,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       if (isAdditive && hit) {
         toggleSelection(hit);
         setToolMode("select");
-        setMatches([]);
+        setMatchSet(null);
         setStatus("Selection updated.");
         return;
       }
@@ -2081,32 +1984,25 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       if (!isAdditive) {
         setSingleSelection(null);
       }
-      setMatches([]);
+      setMatchSet(null);
       setStatus("Drag to select components.");
       return;
     }
 
-    rememberDrawing();
     setPanel("matches");
     if (toolMode === "eraser") {
-      activeStrokeRef.current = [];
+      movedRef.current = true;
       eraseAtPoint(point);
       return;
     }
 
-    activeStrokeRef.current = [point];
+    activeStrokeRef.current = [[point]];
     setStatus("");
-    const mark: Mark = { tool: "pen", points: [point] };
-    if (!activeSymbol) {
-      const next = defaultSymbol(symbolId(), mark);
-      setSingleSelection({ type: "symbol", id: next.id });
-      setSymbols((current) => [...current, next]);
-    } else {
-      updateSelectedSymbol((symbol) => ({ ...symbol, marks: [...symbol.marks, mark] }));
-    }
+    queuePreview();
   }
 
   function selectFromCanvasClientPoint(clientX: number, clientY: number) {
+    if (drawingRef.current || importState) return;
     const point = canvasPointFromClient(
       clientX,
       clientY,
@@ -2117,9 +2013,6 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       return;
     }
 
-    drawingRef.current = false;
-    activeStrokeRef.current = [];
-    interactionRef.current = null;
     selectComponentAt(point);
   }
 
@@ -2301,8 +2194,46 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     );
   }
 
+  function queuePreview() {
+    if (frameRef.current !== null) return;
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = null;
+      const context = previewRef.current?.getContext("2d");
+      if (!context || !activeStrokeRef.current.length) return;
+      context.setTransform(DISPLAY_SCALE, 0, 0, DISPLAY_SCALE, 0, 0);
+      context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+      for (const segment of activeStrokeRef.current) {
+        drawMark(context, { tool: "pen", points: smoothStroke(segment) },
+          activeSymbol?.imported ? IMPORT_LINE_WIDTH : DRAW_LINE_WIDTH);
+      }
+    });
+  }
+
+  function collectPenSamples(event: PointerEvent<HTMLCanvasElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const segments = activeStrokeRef.current;
+    function append(sample: { clientX: number; clientY: number }) {
+      const point = pointInRect(sample.clientX, sample.clientY, rect);
+      const stroke = segments[segments.length - 1];
+      const last = stroke.at(-1);
+      if (!isInsideCanvasCircle(point)) {
+        if (last) segments.push([]);
+      } else if (!last || last.x !== point.x || last.y !== point.y) {
+        stroke.push(point);
+      }
+    }
+    event.nativeEvent.getCoalescedEvents?.().forEach(append);
+    append(event);
+  }
+
   function continueDrawing(event: PointerEvent<HTMLCanvasElement>) {
     if (!drawingRef.current || event.pointerId !== pointerRef.current) {
+      return;
+    }
+
+    if (activeStrokeRef.current.length) {
+      collectPenSamples(event);
+      queuePreview();
       return;
     }
 
@@ -2321,57 +2252,14 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     }
 
     if (interactionRef.current) {
-      if (!movedRef.current && interactionRef.current.mode !== "box-select") {
-        rememberDrawing();
-        movedRef.current = true;
-      }
+      movedRef.current = interactionRef.current.mode !== "box-select";
       updateInteraction(point);
       return;
     }
 
-    if (toolMode === "select") {
-      return;
-    }
-
-    if (!isInsideCanvasCircle(point)) {
-      return;
-    }
-
-    if (toolMode === "eraser") {
+    if (toolMode === "eraser" && isInsideCanvasCircle(point)) {
       eraseAtPoint(point);
-      return;
     }
-
-    if (toolMode === "pen") {
-      activeStrokeRef.current = [...activeStrokeRef.current, point];
-    }
-
-    const currentActiveId = activeSymbolIdRef.current;
-
-    setSymbols((current) =>
-      current.map((symbol) => {
-        if (symbol.id !== currentActiveId || symbol.replacement) {
-          return symbol;
-        }
-
-        const nextMarks = symbol.marks.slice();
-        const latest = nextMarks[nextMarks.length - 1];
-
-        if (!latest || latest.tool !== "pen") {
-          return {
-            ...symbol,
-            marks: [...nextMarks, { tool: "pen", points: [point] }],
-          };
-        }
-
-        nextMarks[nextMarks.length - 1] = {
-          ...latest,
-          points: [...latest.points, point],
-        };
-
-        return { ...symbol, marks: nextMarks };
-      }),
-    );
   }
 
   function triggerCircleGlow(id: string) {
@@ -2388,12 +2276,10 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     glowTimeoutsRef.current = [...glowTimeoutsRef.current, timeoutId];
   }
 
-  function storeClosedSpellBoundary() {
-    const stroke = activeStrokeRef.current;
-    const activeId = activeSymbolIdRef.current;
+  function storeClosedSpellBoundary(stroke: Stroke) {
     const estimate = fitCircleFromStroke(stroke);
 
-    if (!activeId || !estimate || !estimate.closed || estimate.radius < MIN_SPELL_RADIUS) {
+    if (!estimate || !estimate.closed || estimate.radius < MIN_SPELL_RADIUS) {
       return false;
     }
 
@@ -2403,41 +2289,67 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       sealed: true,
     };
 
-    setSymbols((current) =>
-      current
-        .map((symbol) => {
-          if (symbol.id !== activeId || symbol.replacement) {
-            return symbol;
-          }
-
-          return {
-            ...symbol,
-            marks: symbol.marks.slice(0, -1),
-          };
-        })
-        .filter((symbol) => symbol.replacement || symbol.marks.length > 0),
-    );
     setCircles((current) => reparentCircles([...current, nextCircle]));
     triggerCircleGlow(nextCircle.id);
-    activeSymbolIdRef.current = null;
-    selectedCircleIdRef.current = nextCircle.id;
-    selectedSymbolIdsRef.current = new Set();
-    selectedCircleIdsRef.current = new Set([nextCircle.id]);
-    setActiveSymbolId(null);
-    setSelectedCircleId(nextCircle.id);
-    setSelectedSymbolIds(new Set());
-    setSelectedCircleIds(new Set([nextCircle.id]));
-    setMatches([]);
+    setSingleSelection({ type: "circle", id: nextCircle.id });
+    setMatchSet(null);
     setStatus(`Spell circle sealed · ${Math.round(nextCircle.perfection * 100)}% quality. Draw inside to add a mark.`);
 
     return true;
   }
 
-  function stopDrawing(event: PointerEvent<HTMLCanvasElement>) {
-    if (!drawingRef.current || event.pointerId !== pointerRef.current) return;
-    drawingRef.current = false;
+  function endGesture() {
+    const pointerId = pointerRef.current;
+    drawingRef.current = null;
     pointerRef.current = null;
     panRef.current = null;
+    interactionRef.current = null;
+    activeStrokeRef.current = [];
+    setIsDrawing(false);
+    if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
+    frameRef.current = null;
+    previewRef.current?.getContext("2d")?.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+    const canvas = canvasRef.current;
+    if (pointerId != null && canvas?.hasPointerCapture?.(pointerId)) {
+      canvas.releasePointerCapture(pointerId);
+    }
+  }
+
+  function cancelGesture() {
+    const before = drawingRef.current;
+    if (!before) return;
+    endGesture();
+    setSelectionBox(null);
+    restoreDrawing(before);
+    setStatus("Edit cancelled.");
+  }
+
+  function stopDrawing(event: PointerEvent<HTMLCanvasElement>) {
+    const before = drawingRef.current;
+    if (!before || event.pointerId !== pointerRef.current) return;
+    if (event.type !== "pointerup") {
+      cancelGesture();
+      return;
+    }
+
+    if (activeStrokeRef.current.length) {
+      collectPenSamples(event);
+      const marks = activeStrokeRef.current.filter((segment) => segment.length).map<Mark>(
+        (segment) => ({ tool: "pen", points: smoothStroke(segment) }),
+      );
+      rememberDrawing(before);
+      if (guide || marks.length !== 1 || !storeClosedSpellBoundary(marks[0].points)) {
+        if (activeSymbol) {
+          updateSelectedSymbol((symbol) => ({ ...symbol, marks: [...symbol.marks, ...marks] }));
+        } else {
+          const next = { ...defaultSymbol(symbolId(), marks[0]), marks };
+          setSingleSelection({ type: "symbol", id: next.id });
+          setSymbols((current) => [...current, next]);
+        }
+      }
+    } else if (movedRef.current) {
+      rememberDrawing(before);
+    }
 
     if (interactionRef.current) {
       const interaction = interactionRef.current;
@@ -2481,29 +2393,16 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
         setSelectionBox(null);
       }
 
-      interactionRef.current = null;
     }
-
-    if (toolMode === "pen" && !guide && event.type === "pointerup") {
-      storeClosedSpellBoundary();
-    }
-
-    activeStrokeRef.current = [];
-
-    if (
-      typeof event.currentTarget.hasPointerCapture === "function" &&
-      event.currentTarget.hasPointerCapture(event.pointerId)
-    ) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
+    endGesture();
   }
 
   function applyMatch(match: MatchResult) {
-    if (!activeSymbol) {
+    if (!activeSymbol || drawingRef.current || !filteredMatches.includes(match)) {
       return;
     }
 
-    const rect = replacementRect(activeSymbol.marks);
+    const rect = replacementRect(activeSymbol.marks, activeSymbol.imported ? IMPORT_LINE_WIDTH : DRAW_LINE_WIDTH);
 
     if (!rect) {
       return;
@@ -2537,7 +2436,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     selectedCircleIdsRef.current = new Set();
     setSelectedSymbolIds(new Set([activeSymbol.id]));
     setSelectedCircleIds(new Set());
-    setMatches([]);
+    setMatchSet(null);
     setPractice(undefined);
     setStatus(`Snapped to ${match.name}. Use Select to move it.`);
   }
@@ -2589,7 +2488,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     setSelectedCircleIds(new Set());
     chooseTool("select");
     canvasViewportRef.current?.scrollIntoView?.({ block: "nearest" });
-    setMatches([]);
+    setMatchSet(null);
     setStatus(`Placed ${reference.name} on the canvas.`);
   }
 
@@ -2740,6 +2639,8 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
 
     const importedCircles: CircleComponent[] = outerCircle ? [outerCircle] : [];
     const importedSymbols: DrawnSymbol[] = [];
+    // An import can start before the library loads. Classify every component against the same index.
+    const referencesToMatch = (await referencePreparation.current) ?? preparedSymbols;
     let attemptedMatches = 0;
     let skippedStructuralComponents = 0;
 
@@ -2778,7 +2679,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       const canMatch =
         shouldAttemptImportMatch(points, rect) &&
         attemptedMatches < IMPORT_SYMBOL_MATCH_LIMIT;
-      const match = canMatch ? bestReferenceMatch(marks, preparedRef.current) : null;
+      const match = canMatch ? await bestReferenceMatch(marks, referencesToMatch) : null;
       const center = {
         x: rect.x + rect.size / 2,
         y: rect.y + rect.size / 2,
@@ -2788,7 +2689,8 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
         attemptedMatches += 1;
       }
 
-      const confidentMatch = isConfidentImportMatch(match);
+      const confidentShape = isConfidentImportMatch(match);
+      const confidentMatch = confidentShape && !match?.ambiguous;
 
       importedSymbols.push({
         id: symbolId(),
@@ -2807,7 +2709,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
           source: "image",
           confidence: Number((match?.score ?? 0).toFixed(3)),
           matchId: confidentMatch ? match?.id : undefined,
-          matchName: confidentMatch ? match?.name : undefined,
+          matchName: confidentMatch ? match?.name : confidentShape ? "Ambiguous; choose a symbol" : undefined,
           bounds: rect,
         },
         replacement:
@@ -2864,7 +2766,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       nextSymbols.length === 0 && nextCircles[0] ? new Set([nextCircles[0].id]) : new Set();
     chooseTool("select");
     setPractice(undefined);
-    setMatches([]);
+    setMatchSet(null);
     changeZoom(1);
     setImportState(null);
     setStatus(`Imported: ${importedCircles.length} circles, ${nextSymbols.length} symbols, ${skippedStructuralComponents} ink shapes.`);
@@ -2960,9 +2862,9 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     }
   }
 
-  async function copyGrammarText() {
+  async function copyGrammarText(text: string) {
     try {
-      await navigator.clipboard.writeText(spellGrammarText);
+      await navigator.clipboard.writeText(text);
       setStatus("Copied spell grammar.");
     } catch {
       setStatus("Clipboard unavailable. Select the text to copy it.");
@@ -2996,7 +2898,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       setSelectedSymbolIds(new Set([nextSymbol.id]));
       setSelectedCircleIds(new Set());
       chooseTool("select");
-      setMatches([]);
+      setMatchSet(null);
       setStatus("Pasted symbol copy.");
       return;
     }
@@ -3045,7 +2947,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       setSelectedSymbolIds(nextSymbolIds);
       setSelectedCircleIds(nextCircleIds);
       chooseTool("select");
-      setMatches([]);
+      setMatchSet(null);
       setStatus(`Pasted ${pastedSymbols.length + pastedCircles.length} selected components.`);
       return;
     }
@@ -3090,7 +2992,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     setSelectedSymbolIds(new Set());
     setSelectedCircleIds(nextRootId ? new Set([nextRootId]) : new Set());
     chooseTool("select");
-    setMatches([]);
+    setMatchSet(null);
     setStatus(
       `Pasted spell boundary with ${pastedSymbols.length + pastedCircles.length - 1} nested component${
         pastedSymbols.length + pastedCircles.length - 1 === 1 ? "" : "s"
@@ -3132,7 +3034,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       setSelectedCircleId(null);
       setSelectedSymbolIds(new Set());
       setSelectedCircleIds(new Set());
-      setMatches([]);
+      setMatchSet(null);
       setStatus(`Deleted ${selectedCount} selected components.`);
       return;
     }
@@ -3145,7 +3047,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       selectedSymbolIdsRef.current = new Set();
       setActiveSymbolId(null);
       setSelectedSymbolIds(new Set());
-      setMatches([]);
+      setMatchSet(null);
       setStatus("Deleted selected symbol.");
       return;
     }
@@ -3167,7 +3069,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       selectedCircleIdsRef.current = new Set();
       setSelectedCircleId(null);
       setSelectedCircleIds(new Set());
-      setMatches([]);
+      setMatchSet(null);
       setStatus("Deleted selected spell boundary.");
     }
   }
@@ -3181,13 +3083,21 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
         target instanceof HTMLSelectElement ||
         (target instanceof HTMLElement && target.isContentEditable);
 
-      if (isEditable || event.defaultPrevented || importState || drawingRef.current ||
+      if (isEditable || event.defaultPrevented || importState ||
         document.querySelector('[role="dialog"][aria-modal="true"]')) {
         return;
       }
 
       const key = event.key.toLowerCase();
       const hasModifier = event.ctrlKey || event.metaKey;
+
+      if (drawingRef.current) {
+        if (key === "escape" || (hasModifier && key === "z")) {
+          event.preventDefault();
+          cancelGesture();
+        }
+        return;
+      }
 
       if (hasModifier && key === "c" && hasSelection && !window.getSelection()?.toString()) {
         event.preventDefault();
@@ -3234,7 +3144,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
         setSelectedCircleId(null);
         setSelectedSymbolIds(new Set());
         setSelectedCircleIds(new Set());
-        setMatches([]);
+        setMatchSet(null);
         setStatus("Selection cleared.");
       }
 
@@ -3279,7 +3189,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     selectedCircleIdRef.current = null;
     selectedSymbolIdsRef.current = new Set();
     selectedCircleIdsRef.current = new Set();
-    setMatches([]);
+    setMatchSet(null);
     insertCountRef.current = 0;
     chooseTool("pen");
     changeZoom(1);
@@ -3314,7 +3224,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
         const box = symbolVisualBox(symbol);
         const rect =
           symbol.replacement?.rect ??
-          replacementRect(symbol.marks) ??
+          replacementRect(symbol.marks, symbol.imported ? IMPORT_LINE_WIDTH : DRAW_LINE_WIDTH) ??
           (box
             ? {
                 x: box.center.x - box.size / 2,
@@ -3353,7 +3263,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
         };
       }),
     );
-    setMatches([]);
+    setMatchSet(null);
     chooseTool("select");
     setStatus(`Changed selected symbol to ${reference.name}.`);
   }
@@ -3374,10 +3284,11 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     );
   }
 
-  function undoStroke() {
-    const snapshot = history.at(-1);
-    if (!snapshot) return;
-    setHistory((previous) => previous.slice(0, -1));
+  function restoreDrawing(snapshot: DrawingSnapshot) {
+    activeSymbolIdRef.current = snapshot.activeSymbolId;
+    selectedCircleIdRef.current = snapshot.selectedCircleId;
+    selectedSymbolIdsRef.current = snapshot.selectedSymbolIds;
+    selectedCircleIdsRef.current = snapshot.selectedCircleIds;
     setSymbols(snapshot.symbols);
     setCircles(snapshot.circles);
     setImportedInkLayers(snapshot.importedInkLayers);
@@ -3385,8 +3296,16 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     setSelectedCircleId(snapshot.selectedCircleId);
     setSelectedSymbolIds(snapshot.selectedSymbolIds);
     setSelectedCircleIds(snapshot.selectedCircleIds);
-    setMatches([]);
+    setMatchSet(null);
     setReplacing(false);
+  }
+
+  function undoStroke() {
+    if (drawingRef.current) return cancelGesture();
+    const snapshot = history.at(-1);
+    if (!snapshot) return;
+    setHistory((previous) => previous.slice(0, -1));
+    restoreDrawing(snapshot);
     setStatus("Last edit undone.");
   }
 
@@ -3451,7 +3370,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
           onClick={() => {
             if (type === activeType) return;
             setActiveType(type);
-            setMatches([]);
+            setMatchSet(null);
           }}
         >
           {type === "all" ? "All symbols" : type === "sign" ? "Signs" : "Sigils"}
@@ -3465,7 +3384,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       <h1 className="sr-only">Draw &amp; Identify</h1>
       <div className={styles.bench} aria-busy={Boolean(importState)}>
         <section className={styles.board} aria-label="Drawing tools and canvas">
-          <fieldset className={styles.toolbar} disabled={Boolean(importState)}>
+          <fieldset className={styles.toolbar} disabled={Boolean(importState) || isDrawing}>
             <legend className="sr-only">Drawing tools</legend>
             <div className={styles.tools}>
               {tools.map(({ id, icon: Icon, name, key }) => (
@@ -3513,7 +3432,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                   {guide?.assetPath && guideVisible ? (
                     <Image className={styles.trace} alt={`Trace ${guide.name}`}
                       src={guide.assetPath} width={512} height={512} unoptimized loading="eager" />
-                  ) : !hasInk && (
+                  ) : !hasInk && !(isDrawing && toolMode === "pen") && (
                     <div className={styles.prompt} aria-hidden="true">
                       {toolMode === "pen" ? <Feather /> : <PenTool />}
                       <strong>{toolMode === "pen" ? "Draw here" : "Choose Pen to draw"}</strong>
@@ -3522,8 +3441,8 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                   )}
                   <canvas
                     ref={canvasRef}
-                    width={CANVAS_SIZE}
-                    height={CANVAS_SIZE}
+                    width={CANVAS_SIZE * DISPLAY_SCALE}
+                    height={CANVAS_SIZE * DISPLAY_SCALE}
                     onPointerDown={startDrawing}
                     onPointerMove={continueDrawing}
                     onPointerUp={stopDrawing}
@@ -3536,6 +3455,8 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                     aria-label="Drawing canvas"
                     aria-describedby="workshop-hint"
                   />
+                  <canvas ref={previewRef} width={CANVAS_SIZE * DISPLAY_SCALE} height={CANVAS_SIZE * DISPLAY_SCALE}
+                    aria-hidden="true" style={{ pointerEvents: "none" }} />
                 </div>
               </div>
             </div>
@@ -3565,7 +3486,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                 ? "Guide unavailable. Draw freely or choose another symbol."
                 : status || help[toolMode]}
             </p>
-            <fieldset className={styles.zoom} disabled={Boolean(importState)}>
+            <fieldset className={styles.zoom} disabled={Boolean(importState) || isDrawing}>
               <legend className="sr-only">Canvas view</legend>
               {zoom > 1 && (
                 <button type="button" title="Pan canvas" aria-label="Pan canvas" aria-pressed={toolMode === "pan"}
@@ -3584,7 +3505,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
           </div>
         </section>
 
-        <aside className={styles.sidebar} aria-label="Workshop reference" inert={Boolean(importState)}>
+        <aside className={styles.sidebar} aria-label="Workshop reference" inert={Boolean(importState) || isDrawing}>
           <div role="group" aria-label="Workshop panels" className={styles.tabs}>
             {panels.map(({ id, icon: Icon, label }) => (
               <button key={id} type="button" aria-pressed={panel === id}
@@ -3604,7 +3525,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                 <div className={styles.heading}>
                   <h2>Live matches</h2>
                   <button type="button" onClick={() => updateMatches("manual")}
-                    disabled={!preparedSymbols.length || !activeSymbol}
+                    disabled={isDrawing || !preparedSymbols.length || !activeSymbol}
                     aria-label="Refresh matches" title="Refresh matches"><RefreshCw /></button>
                 </div>
                 {filters}
@@ -3627,13 +3548,21 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                   </>
                 ) : (
                   <>
-                    <p>{activeSymbol && !isReady ? "Loading symbols to compare your ink..." :
+                    <p>{isDrawing ? "Finish your stroke to see matches." :
+                      activeSymbol && !isReady ? "Loading symbols to compare your ink..." :
+                      activeSymbol && matchSet?.marks === activeSymbol.marks && matchSet.type === activeType ?
+                        "No matches yet. Try adding ink or changing the filter." :
                       activeSymbol && preparedSymbols.length ? "Comparing your ink…" :
                       guide ? `Trace the ${guide.name} ${guide.type} to compare your ink. End practice to draw spell circles.` :
                       "Draw one mark at a time. Choose a match to turn your sketch into a symbol."}</p>
                     <div className={styles.rule} />
                     <h3>Practice a mark</h3>
                     <p>Pick a guide to trace on the canvas.</p>
+                    {!hasInk && !isDrawing && !guide && (
+                      <p><Link className="text-sm font-semibold text-ink underline" href="/study">
+                        Try guided seal practice
+                      </Link></p>
+                    )}
                     <div className={styles.starters}>
                       {starters.map((reference) => (
                         <button key={referenceKey(reference)} type="button"
@@ -3805,7 +3734,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                         }
                         className="h-4 w-4 accent-arcane"
                       />
-                      Inverted / reversed
+                      Inverted / reversed (annotation only)
                     </label>
 
                     <label className="block text-sm font-semibold text-ink">
@@ -3945,23 +3874,63 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                     Use Select to edit a symbol or spell circle. Drag across several to move them together.
                   </div>
                 )}
-                <details>
-                  <summary>Spell Grammar</summary>
-                  <button type="button" onClick={copyGrammarText} aria-label="Copy spell grammar">
-                    <Copy /> Copy grammar
-                  </button>
-                  <pre>{spellGrammarText}</pre>
-                </details>
-                <details>
-                  <summary>Spell Data · JSON</summary>
-                  <pre>{JSON.stringify(spellSnapshot, null, 2)}</pre>
-                </details>
+                <SpellDetails
+                  symbols={symbols}
+                  circles={circles}
+                  importedInkLayers={importedInkLayers}
+                  onCopyGrammar={copyGrammarText}
+                />
               </div>
             )}
           </div>
         </aside>
       </div>
     </main>
+  );
+}
+
+function SpellDetails({
+  symbols,
+  circles,
+  importedInkLayers,
+  onCopyGrammar,
+}: Pick<DrawingSnapshot, "symbols" | "circles" | "importedInkLayers"> & {
+  onCopyGrammar: (text: string) => void;
+}) {
+  const [grammarOpen, setGrammarOpen] = useState(false);
+  const [dataOpen, setDataOpen] = useState(false);
+  const needsSnapshot = grammarOpen || dataOpen;
+  const snapshot = useMemo(
+    () => needsSnapshot ? buildSpellSnapshot(symbols, circles, importedInkLayers) : null,
+    [needsSnapshot, symbols, circles, importedInkLayers],
+  );
+  const grammar = useMemo(
+    () => grammarOpen && snapshot ? readableSpellGrammar(snapshot) : null,
+    [grammarOpen, snapshot],
+  );
+  const json = useMemo(
+    () => dataOpen && snapshot ? JSON.stringify(snapshot, null, 2) : null,
+    [dataOpen, snapshot],
+  );
+
+  return (
+    <>
+      <details onToggle={(event) => setGrammarOpen(event.currentTarget.open)}>
+        <summary>Spell Grammar</summary>
+        {grammar !== null && (
+          <>
+            <button type="button" onClick={() => onCopyGrammar(grammar)} aria-label="Copy spell grammar">
+              <Copy /> Copy grammar
+            </button>
+            <pre>{grammar}</pre>
+          </>
+        )}
+      </details>
+      <details onToggle={(event) => setDataOpen(event.currentTarget.open)}>
+        <summary>Spell Data · JSON</summary>
+        {json !== null && <pre>{json}</pre>}
+      </details>
+    </>
   );
 }
 
@@ -3988,48 +3957,6 @@ function Compass() {
   );
 }
 
-function drawMarks(canvas: HTMLCanvasElement, marks: Mark[], includeBackground: boolean) {
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-
-  if (!context) {
-    return;
-  }
-
-  if (includeBackground) {
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-  } else {
-    context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-  }
-
-  for (const mark of marks) {
-    drawMark(context, mark);
-  }
-}
-
-function drawMarksWithLineWidth(
-  canvas: HTMLCanvasElement,
-  marks: Mark[],
-  includeBackground: boolean,
-  lineWidth: number,
-) {
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-
-  if (!context) {
-    return;
-  }
-
-  if (includeBackground) {
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-  } else {
-    context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
-  }
-
-  for (const mark of marks) {
-    drawMark(context, mark, lineWidth);
-  }
-}
 
 async function redrawSpellCanvas({
   symbols,
@@ -4068,6 +3995,7 @@ async function redrawSpellCanvas({
     return;
   }
 
+  context.setTransform(DISPLAY_SCALE, 0, 0, DISPLAY_SCALE, 0, 0);
   context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
 
   for (const layer of importedInkLayers) {
@@ -4181,7 +4109,15 @@ function drawReplacementSymbol(
   context.save();
   context.translate(centerX, centerY);
   context.rotate((symbol.rotation * Math.PI) / 180);
-  context.drawImage(image, -size / 2, -size / 2, size, size);
+  // Fit the visible ink, not the SVG's (often very padded) viewBox.
+  const bounds = symbol.replacement.reference.inkBounds;
+  const width = bounds.maxX - bounds.minX + 1;
+  const height = bounds.maxY - bounds.minY + 1;
+  const scale = size / Math.max(width, height);
+  const unitX = (image.naturalWidth || CANVAS_SIZE) / CANVAS_SIZE;
+  const unitY = (image.naturalHeight || CANVAS_SIZE) / CANVAS_SIZE;
+  context.drawImage(image, bounds.minX * unitX, bounds.minY * unitY, width * unitX, height * unitY,
+    -width * scale / 2, -height * scale / 2, width * scale, height * scale);
   context.restore();
   drawSymbolSelection(context, symbol, selected);
 }
@@ -4557,11 +4493,6 @@ function pointIsOnImportedCircleStroke(point: Point, circle: CircleComponent) {
   return Math.abs(distanceBetween(point, circle.center) - circle.radius) <= tolerance;
 }
 
-function componentCanvasFromMarks(marks: Mark[]) {
-  const canvas = createCanvas(CANVAS_SIZE);
-  drawMarksWithLineWidth(canvas, marks, true, IMPORT_LINE_WIDTH);
-  return canvas;
-}
 
 function thresholdLayerDataUrl(imageData: ImageData) {
   const layerCanvas = createCanvas(CANVAS_SIZE);
@@ -4594,30 +4525,21 @@ function thresholdLayerDataUrl(imageData: ImageData) {
   return layerCanvas.toDataURL("image/png");
 }
 
-function bestReferenceMatch(marks: Mark[], referencesToMatch: PreparedReference[]) {
-  const drawing = signatureFromCanvas(componentCanvasFromMarks(marks));
-
-  if (!drawing) {
-    return null;
-  }
-
-  const variants = drawingSignatureVariants(marks);
-
-  const ranked = referencesToMatch
-    .map((reference) => ({
-      ...reference,
-      ...bestRotatedMatchScoreFromVariants(variants, reference),
-    }))
-    .sort((left, right) => right.score - left.score);
+async function bestReferenceMatch(marks: Mark[], referencesToMatch: PreparedReference[]) {
+  const ranked = await rankMatches(marks, referencesToMatch, IMPORT_LINE_WIDTH);
   const best = ranked[0];
+  if (!best) return null;
 
-  if (!best) {
-    return null;
-  }
-
+  // Identical outlines (notably both Repetitions) compete as one shape,
+  // but cannot establish a sign/sigil identity on their own.
+  const runnerUp = ranked.findIndex((candidate) =>
+    candidate.inkIndices.length !== best.inkIndices.length ||
+    !candidate.signature.every((pixel, index) => pixel === best.signature[index]),
+  );
   return {
     ...best,
-    scoreMargin: Number((best.score - (ranked[1]?.score ?? 0)).toFixed(3)),
+    ambiguous: (runnerUp < 0 ? ranked.length : runnerUp) > 1,
+    scoreMargin: Number((best.score - (ranked[runnerUp]?.score ?? 0)).toFixed(3)),
   };
 }
 
@@ -5284,17 +5206,18 @@ function readableGrammarItems(
   return items.length > 0 ? items.join(", ") : fallback;
 }
 
-async function cachedImage(src: string, cache: Map<string, HTMLImageElement>) {
-  const cached = cache.get(src);
-
-  if (cached) {
-    return cached;
-  }
-
+async function decodeImage(src: string) {
   const image = new window.Image();
   image.decoding = "async";
   image.src = src;
   await image.decode();
+  return image;
+}
+
+async function cachedImage(src: string, cache: Map<string, HTMLImageElement>) {
+  const cached = cache.get(src);
+  if (cached) return cached;
+  const image = await decodeImage(src);
   cache.set(src, image);
   return image;
 }

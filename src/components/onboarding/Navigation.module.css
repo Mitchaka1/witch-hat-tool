@@ -22,7 +22,7 @@
   letter-spacing: .025em;
   line-height: 1;
 }
-.bar nav { height: 100%; gap: clamp(20px, 3vw, 50px); }
+.bar nav { height: 100%; gap: clamp(14px, 2vw, 36px); }
 .bar nav a {
   position: relative;
   height: 100%;
@@ -60,18 +60,28 @@
   font-weight: 500;
   padding: 9px 16px;
 }
-@media (max-width: 880px) {
+@media (max-width: 1160px) {
   .bar { width: 94%; grid-template-columns: auto 1fr auto; gap: 2vw; }
   .bar nav { justify-content: center; gap: 2vw; }
   .bar button { border: 0; padding: 10px; }
   .bar button span { display: none; }
   .brand { font-size: 20px; }
 }
-@media (max-width: 680px) {
+@media (max-width: 890px) {
   .bar { height: 64px; }
   .brand span { display: none; }
   .brand img { width: 38px; }
   .bar nav a { flex-direction: column; justify-content: center; gap: 3px; font-size: 12px; }
   .bar nav { justify-content: space-evenly; gap: 0; }
   .bar button svg { width: 21px; height: 21px; }
+}
+@media (max-width: 432px) {
+  .bar { width: 98%; gap: 1vw; }
+  .bar nav a { font-size: 11px; padding: 0 2px; }
+  .bar button { padding: 7px; }
+  .brand img { width: 32px; }
+}
+@media (max-width: 355px) {
+  .bar { grid-template-columns: minmax(0, 1fr) auto; }
+  .brand { display: none; }
 }

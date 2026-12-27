@@ -262,6 +262,13 @@
   -webkit-touch-callout: none;
 }
 .actions button:active { transform: translateY(1px); }
+.actions button small {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
 .flick { background: #553b72; }
 .flick:hover { background: #6c4b8f; }
 .flick[data-cooling="true"] { background: #332647; }
@@ -338,6 +345,7 @@
 @media (max-width: 420px) {
   .actions { gap: 5px; }
   .actions button { gap: 4px; font-size: 13px; }
+  .actions > button { padding-inline: 5px; }
   .strip .page { flex-basis: 139px; gap: 6px; padding-inline: 7px; }
   .page .seal { width: 36px; height: 36px; }
   .page strong { white-space: normal; font-size: 11px; }

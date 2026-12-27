@@ -1,7 +1,26 @@
 import Image from "next/image";
+import Link from "next/link";
 import { ChevronDown, ExternalLink, Plus } from "lucide-react";
 import { SpellMark } from "@/components/SpellSealPreview";
 import type { DemoSpell } from "@/data/demoSpells";
+import { markFrame } from "@/lib/sealLayout";
+
+function Reference({ mark }: { mark: DemoSpell["libraryComponents"][number] }) {
+  if (mark.id === "region") return null;
+  const { x, y, size } = markFrame(mark.id);
+  return (
+    <span className="relative size-9 shrink-0 overflow-hidden">
+      <Image
+        src={mark.assetPath}
+        alt={`${mark.name} ${mark.kind} reference`}
+        width={36}
+        height={36}
+        className="absolute h-auto max-w-none opacity-80"
+        style={{ left: `${x}%`, top: `${y}%`, width: `${size}%` }}
+      />
+    </span>
+  );
+}
 
 export default function SpellFormula({
   spell,
@@ -18,8 +37,7 @@ export default function SpellFormula({
           {mark.id !== "region" && (
             <SpellMark id={mark.id} className="hidden size-5 min-[380px]:block" />
           )}
-          {mark.id === "crush" ? "Inverted Crush" :
-            mark.id === "region" ? "Region boundary" : mark.name}
+          {mark.id === "region" ? "Region boundary" : mark.name}
         </span>
       ))}
       {compact && <ChevronDown aria-hidden="true" className="size-4 group-open:rotate-180" />}
@@ -32,27 +50,24 @@ export default function SpellFormula({
       <ul className="my-3 grid gap-2 border-y border-[#91602c]/25 py-3">
         {spell.libraryComponents.map((mark) => (
           <li key={mark.id} className="flex items-center gap-3">
-            {mark.id !== "region" && (
-              <Image
-                src={mark.assetPath}
-                alt={`${mark.name} ${mark.kind} reference`}
-                width={36}
-                height={36}
-                className="size-9 shrink-0 object-contain"
-              />
-            )}
+            <Reference mark={mark} />
             <span><strong>{mark.name}:</strong> {mark.role}</span>
           </li>
         ))}
       </ul>
-      <a
-        href={spell.librarySourceUrl}
-        target="_blank"
-        rel="noreferrer"
-        className="inline-flex items-center gap-1 font-semibold text-[#553b72] underline underline-offset-4"
-      >
-        Source library <ExternalLink className="size-3" aria-hidden="true" />
-      </a>
+      <div className="flex flex-wrap justify-between gap-3 font-semibold text-[#553b72]">
+        <a
+          href={spell.librarySourceUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 underline underline-offset-4"
+        >
+          Source library <ExternalLink className="size-3" aria-hidden="true" />
+        </a>
+        <Link href={`/study?spell=${spell.id}`} className="underline underline-offset-4">
+          Practice this seal
+        </Link>
+      </div>
     </div>
   );
 

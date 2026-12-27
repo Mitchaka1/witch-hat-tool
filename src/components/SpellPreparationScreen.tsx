@@ -12,13 +12,10 @@ import { qualityLabel, type CircleQualityResult } from "@/lib/circleQuality";
 import {
   canAffordSpell,
   INK_BUDGET,
-  createPreparedSpell,
-  loadGrimoire,
   qualityMultiplier,
-  saveGrimoire,
   spentPreparationInk,
-  type PreparedSpell,
 } from "@/lib/grimoireStorage";
+import { useGrimoire } from "@/lib/useGrimoire";
 
 function TraceFeedback({ quality }: { quality: CircleQualityResult | null }) {
   if (!quality) {
@@ -57,22 +54,14 @@ function Corner() {
 export default function SpellPreparationScreen() {
   const router = useRouter();
   const [selectedId, setSelectedId] = useState<string>(demoSpells[0].id);
-  const [prepared, setPrepared] = useState<PreparedSpell[]>([]);
+  const { prepared, restored, storageError, bind, remove } = useGrimoire();
   const [quality, setQuality] = useState<CircleQualityResult | null>(null);
   const [traceKey, setTraceKey] = useState(0);
-  const [restored, setRestored] = useState(false);
-  const [storageError, setStorageError] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const id = new URLSearchParams(window.location.search).get("spell");
       if (id && demoSpellById.has(id)) setSelectedId(id);
-      try {
-        setPrepared(loadGrimoire());
-      } catch {
-        setStorageError(true);
-      }
-      setRestored(true);
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
@@ -89,22 +78,9 @@ export default function SpellPreparationScreen() {
     setTraceKey((key) => key + 1);
   }
 
-  function saveDraft(pages: PreparedSpell[]) {
-    try {
-      const saved = saveGrimoire(pages);
-      setPrepared(pages);
-      setStorageError(!saved);
-      return true;
-    } catch {
-      setStorageError(true);
-      return false;
-    }
-  }
-
   function bindSpell() {
     if (!canBind || !quality) return;
-    const page = createPreparedSpell(spell, quality.score);
-    if (saveDraft([...prepared, page])) clearTrace();
+    if (bind(spell, quality.score)) clearTrace();
   }
 
   return (
@@ -218,10 +194,10 @@ export default function SpellPreparationScreen() {
               <div className="h-full rounded-full bg-linear-to-r from-[#553b72] to-[#8b6599]" style={{ width: `${remaining}%` }} />
             </div>
           </div>
-          <div className="col-span-2 min-h-0 overflow-y-auto [scrollbar-width:thin] max-lg:row-start-2 lg:flex-1">
+          <div className="col-span-2 min-h-0 overflow-y-auto [scrollbar-width:thin] max-lg:row-start-3 lg:flex-1">
             <GrimoirePreview
               prepared={prepared}
-              onRemove={(id) => saveDraft(prepared.filter((page) => page.preparedId !== id))}
+              onRemove={remove}
             />
           </div>
           {storageError && (
@@ -229,11 +205,15 @@ export default function SpellPreparationScreen() {
               Storage unavailable. You can still play, but changes may be lost on reload.
             </p>
           )}
+          <p id="arena-tip" className="col-span-2 text-center text-xs text-[#685c54] max-lg:row-start-2">
+            Ink shots are free and unlimited. Replays restore all spell uses.
+          </p>
           <button
             type="button"
             disabled={!canEnter}
+            aria-describedby="arena-tip"
             onClick={() => {
-              if (canEnter && saveDraft(prepared)) router.push("/arena");
+              if (canEnter) router.push("/arena");
             }}
             className="flex h-11 shrink-0 items-center justify-center gap-2 rounded-lg border border-[#91602c] bg-[#181826] px-4 font-display text-sm font-semibold text-[#faf6ec] hover:bg-[#35263f] disabled:cursor-not-allowed disabled:border-[#bbb1a4] disabled:bg-[#e0d9cc] disabled:text-[#645d56] max-lg:col-start-2 max-lg:row-start-1 lg:text-base"
           >

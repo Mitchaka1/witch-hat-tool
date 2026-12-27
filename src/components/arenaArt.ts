@@ -196,6 +196,12 @@ function drawActor(c: Pen, game: Runtime, actor: Actor, time: number) {
   c.restore();
 }
 
+// Canvas blur is measured in bitmap pixels, independent of the drawing transform.
+function setGlow(c: Pen, color: string, radius: number) {
+  c.shadowColor = color;
+  c.shadowBlur = radius * c.canvas.width / STAGE_WIDTH;
+}
+
 function telegraph(c: Pen, game: Runtime) {
   if (!game.windup) return;
   const { kind, endsAt, target, facing } = game.windup;
@@ -204,8 +210,7 @@ function telegraph(c: Pen, game: Runtime) {
   c.translate(center.x, center.y);
   c.strokeStyle = "#ff6788";
   c.lineWidth = 3;
-  c.shadowColor = "#510423";
-  c.shadowBlur = 4;
+  setGlow(c, "#510423", 2);
   c.beginPath();
   if (kind === "shot") {
     c.setLineDash([6, 9]);
@@ -308,8 +313,7 @@ function drawWindWall(
 ) {
   context.save();
   context.strokeStyle = "rgba(177, 244, 205, 0.82)";
-  context.shadowColor = "#8ce2b0";
-  context.shadowBlur = 14;
+  setGlow(context, "#8ce2b0", 7);
   context.lineWidth = 5;
 
   for (let line = 0; line < 4; line += 1) {
@@ -356,8 +360,7 @@ function drawSandTrap(context: CanvasRenderingContext2D, trap: SandTrap) {
 function drawBeam(context: CanvasRenderingContext2D, beam: Beam) {
   context.save();
   context.strokeStyle = "rgba(255, 249, 192, 0.94)";
-  context.shadowColor = "#f7df79";
-  context.shadowBlur = 22;
+  setGlow(context, "#f7df79", 11);
   context.lineWidth = beam.width;
   context.beginPath();
   context.moveTo(beam.x1, beam.y1);
@@ -404,8 +407,7 @@ function drawProjectile(
   context.fillStyle = gradient;
   context.strokeStyle = "#392340";
   context.lineWidth = 2;
-  context.shadowColor = projectile.color;
-  context.shadowBlur = projectile.kind === "pyreball" ? 24 : 13;
+  setGlow(context, projectile.color, projectile.kind === "pyreball" ? 12 : 6.5);
   context.beginPath();
   context.arc(
     projectile.x,

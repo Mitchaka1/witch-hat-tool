@@ -104,9 +104,27 @@ export default function ArenaGame() {
   }, [sync]);
 
   useEffect(() => {
-    if (!ready) return;
-    const context = canvas.current?.getContext("2d");
+    const surface = canvas.current;
+    if (!ready || !surface) return;
+    const context = surface.getContext("2d");
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const resize = () => {
+      const width = surface.getBoundingClientRect().width;
+      if (!width) return;
+      // Keep fine ink lines smooth and the backing bitmap exactly 16:9.
+      const density = Math.min(2, Math.max(1.5, window.devicePixelRatio || 1));
+      const units = Math.max(1, Math.floor(Math.min(width * density, STAGE_WIDTH * 2) / 16));
+      if (surface.width === units * 16 && surface.height === units * 9) return;
+      surface.width = units * 16;
+      surface.height = units * 9;
+      // Resizing clears even a paused or finished duel.
+      if (context) drawRuntime(context, runtime.current!, reduced.matches);
+    };
+    resize();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize);
+    if (observer) observer.observe(surface);
+    else window.addEventListener("resize", resize);
+
     let frame: number;
     let lastHud = 0;
     let lastDrawn: Runtime | undefined;
@@ -139,7 +157,11 @@ export default function ArenaGame() {
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("resize", resize);
+    };
   }, [ready]);
 
   // The opening cast can arrive as soon as the deck is painted.
@@ -213,6 +235,7 @@ export default function ArenaGame() {
   const page = pages[selected];
   const spell = demoSpellById.get(page.spellId);
   const spent = page.remainingUses <= 0;
+  const selfCast = page.spellId === "sylph_shoes";
   const finished = status !== "playing";
   const blocked = paused || finished;
   const turn = (direction: number) => {
@@ -266,8 +289,8 @@ export default function ArenaGame() {
           <div className={styles.stage}>
             <canvas
               ref={canvas}
-              width={STAGE_WIDTH * 2}
-              height={STAGE_HEIGHT * 2}
+              width={STAGE_WIDTH}
+              height={STAGE_HEIGHT}
               aria-label="Ink Grimoire Arena combat stage"
               aria-describedby="duel-controls"
               onPointerMove={(event) => {
@@ -332,13 +355,23 @@ export default function ArenaGame() {
             <button type="button" className={styles.flick} disabled={blocked}
               onPointerDown={(event) => press(event, "flick")}
               onClick={(event) => { if (!event.detail) fire(true); }}
-              data-cooling={hud.cooldown} aria-label="Ink flick" title="Hold for repeated ink flicks (G)">
-              <Droplet size={17} /> Ink <kbd>G</kbd>
+              data-cooling={hud.cooldown} aria-label="Ink flick" aria-describedby="ink-help"
+              title="Hold for repeated ink flicks (G)">
+              <Droplet size={17} /> <span>Ink<small>Unlimited</small></span> <kbd>G</kbd>
             </button>
             <button type="button" className={styles.primary} aria-label="Cast" disabled={blocked}
+              aria-describedby="cast-help"
               onClick={() => fire(false)} title={spent ? "Flick ink" : "Cast selected spell (F)"}>
-              <Crosshair size={17} /> {spent ? "Flick" : "Cast"} <kbd>F</kbd>
+              <Crosshair size={17} />
+              <span>Cast<small>{spent ? "Ink flick" : selfCast ? "On self" : "Auto-aim"}</small></span>
+              <kbd>F</kbd>
             </button>
+            <span id="ink-help" hidden>Free, unlimited shots. Hold Ink or G to keep firing.</span>
+            <span id="cast-help" hidden>
+              {spent ? "Page spent. Cast now fires a free ink shot."
+                : selfCast ? "Boosts your movement and jump. No aiming needed."
+                : "This button aims automatically. Click or tap the stage to aim manually."}
+            </span>
           </div>
           <div className={styles.book}>
             <button type="button" onClick={() => turn(-1)} aria-label="Previous grimoire page" disabled={blocked || pages.length < 2}>
@@ -364,8 +397,8 @@ export default function ArenaGame() {
           </article>
           <div id="duel-controls" className={styles.guide}>
             <p><kbd>A</kbd> <kbd>D</kbd> Move &nbsp; <kbd>W</kbd> / <kbd>Space</kbd> Jump</p>
-            <p>Click to cast &middot; Right-click or hold G for ink</p>
-            <p>Tap to aim &amp; cast &middot; Hold Ink for repeat shots</p>
+            <p>Click to aim &amp; cast &middot; Right-click or hold G for free shots</p>
+            <p>Tap to aim &amp; cast &middot; Hold Ink for free shots</p>
           </div>
         </section>
       </div>

@@ -25,9 +25,9 @@ const garamond = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Symbol Library | Spell Forge",
+  title: "Spell Forge | Witch Hat Atelier fan game",
   description:
-    "Study spell construction, prepare a limited-ink grimoire, and duel an AI rival in a 2D browser arena.",
+    "An unofficial Witch Hat Atelier fan game. Explore 60 symbols, trace seals in guided lessons and take your grimoire into a duel.",
 };
 
 export default function RootLayout({

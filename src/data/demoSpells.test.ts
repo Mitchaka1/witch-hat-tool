@@ -49,7 +49,8 @@ describe("demoSpells", () => {
   });
 
   it.each(demoSpells)("matches both source libraries for $name", (spell) => {
-    expect(spell.librarySourceUrl).toBe(signLibrary.generatedFrom.sourcePage);
+    expect(spell.librarySourceUrl).toMatch(/^https:\/\/witchhatatelier\.telepedia\.net\/wiki\/[A-Za-z_]+$/);
+    expect(spell.librarySourceUrl).not.toBe(signLibrary.generatedFrom.sourcePage);
     expect(spell.publicName).not.toHaveLength(0);
     expect(spell.formationDescription).not.toHaveLength(0);
 
@@ -92,10 +93,10 @@ describe("demoSpells", () => {
     }
   });
 
-  it("describes Sand Cage as inverted Crush, which reforms sand", () => {
+  it("distinguishes the disputed sign index from the Sand Cage recipe", () => {
     const cage = demoSpells.find((spell) => spell.id === "sand_cage")!;
     const crush = cage.libraryComponents.find((entry) => entry.id === "crush")!;
-    expect(cage.formationDescription).toMatch(/inverted Crush/i);
-    expect(crush.role).toMatch(/inverted.*reform/i);
+    expect(cage.formationDescription).toMatch(/disagree on inversion/i);
+    expect(crush.role).toMatch(/stone.*sand/i);
   });
 });

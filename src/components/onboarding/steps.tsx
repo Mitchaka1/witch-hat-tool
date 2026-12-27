@@ -62,14 +62,14 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     title: "Signs shape, sigils anchor",
     body: (
       <>
-        Think of a seal as a sentence. <strong className="text-ink">Sigils</strong> are the nouns —
-        the element a spell acts on. <strong className="text-ink">Signs</strong> are the modifiers —
-        they bend, direct and amplify. Read either one and the atelier explains its role.
+        In <strong className="text-ink">Lessons</strong>, trace the Water sigil and add a Column.
+        What happens if you make one Column longer? Try the balance slider, then close the ring
+        to finish your lesson. Only binding a page spends ink.
       </>
     ),
     points: [
       { icon: <Wand2 className={iconClass} aria-hidden="true" />, text: "Sigil = core magical element" },
-      { icon: <Compass className={iconClass} aria-hidden="true" />, text: "Sign = directional instruction" },
+      { icon: <Compass className={iconClass} aria-hidden="true" />, text: "Sign = how the magic behaves" },
     ],
     art: <SignsVsSigils />,
   },

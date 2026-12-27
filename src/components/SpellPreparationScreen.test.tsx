@@ -51,7 +51,7 @@ describe("preparing spells", () => {
   ])("opens a library link for %s without binding it", async (id, name) => {
     window.history.replaceState(null, "", `/prepare?spell=${id}`);
     render(<SpellPreparationScreen />);
-    expect(await screen.findByLabelText(`Trace the outer ring for ${name}`)).toBeVisible();
+    expect(await screen.findByLabelText(`Trace the outer ring for ${name}`, {}, { timeout: 6000 })).toBeVisible();
     expect(bind()).toBeDisabled();
     expect(enter()).toBeDisabled();
   });
@@ -79,6 +79,19 @@ describe("preparing spells", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove Flame Shot Seal" }));
     expect(loadGrimoire()).toEqual([]);
     expect(enter()).toBeDisabled();
+  });
+
+  it("keeps a lesson page bound in another tab when editing an older draft", async () => {
+    const original = createPreparedSpell(demoSpells[0], 0.9);
+    const fromLesson = createPreparedSpell(demoSpells[1], 0.85);
+    saveGrimoire([original]);
+    render(<SpellPreparationScreen />);
+    expect(await screen.findByText("1 page", {}, { timeout: 6000 })).toBeVisible();
+    saveGrimoire([original, fromLesson]);
+    fireEvent.click(enter());
+    expect(loadGrimoire()).toEqual([original, fromLesson]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove Flame Shot Seal" }));
+    expect(loadGrimoire()).toEqual([fromLesson]);
   });
 
   it("clears the score on reset and when changing recipes", async () => {

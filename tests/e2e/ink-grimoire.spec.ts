@@ -104,7 +104,7 @@ test("keeps touch movement controls visible with the arena", async ({
 test("trace a library spell, fight, pause and return to the saved book", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Study Water sigil" }).click();
-  await page.getByRole("link", { name: /Watershot Seal/ }).click();
+  await page.getByRole("link", { name: "Prepare Watershot Seal" }).click();
   const canvas = page.getByLabel("Trace the outer ring for Watershot Seal");
   await expect(canvas).toBeVisible();
   const bind = page.getByRole("button", { name: "Bind to grimoire" });
