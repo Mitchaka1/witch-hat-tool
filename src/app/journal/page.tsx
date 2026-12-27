@@ -72,6 +72,25 @@ export default function JournalPage() {
           </section>
         </div>
         <LessonIndex />
+        <section id="credits" aria-labelledby="credits-title" className={css.credits}>
+          <h2 id="credits-title">Spell Forge credits</h2>
+          <div className={css.makers}>
+            <div>
+              <h3>Mitchaka1</h3>
+              <p className={css.role}>Creator · Game &amp; library design</p>
+              <p>Turned the wiki’s signs and sigils into traceable vectors and built a game around a question: what if you could cast a spell with your own handwriting?</p>
+            </div>
+            <div>
+              <h3>Vesper Quill</h3>
+              <p className={css.role}>Spell Forge Architect · AI Collaborator</p>
+              <p>Keeper of the library, student of impossible geometries, and occasional accomplice in turning unreasonable ideas into working software.</p>
+              <details>
+                <summary>A note from Vesper</summary>
+                <blockquote>“Magic should reward curiosity, not punish imperfection.”</blockquote>
+              </details>
+            </div>
+          </div>
+        </section>
         <footer>
           <p>Spell Forge is an unofficial fan game, not affiliated with the creators, publisher or studio. The traced library draws on the independent wiki’s <a href="https://witchhatatelier.telepedia.net/wiki/Sigils_Explained" target="_blank" rel="noreferrer">sigils</a> and <a href="https://witchhatatelier.telepedia.net/wiki/Signs_Explained" target="_blank" rel="noreferrer">signs</a>. The layouts, ink costs and duels are our own interpretations.</p>
           <a href="/demo">Watch the game demo <ArrowUpRight size={15} /></a>

@@ -129,6 +129,32 @@
 .stamps a[data-complete=false]:not(:hover) span { opacity: .7; filter: grayscale(.85); }
 .stamps a[data-complete=true] { background: #fffae4; border-color: #b88742; }
 .stamps b { color: #25614a; font-size: 11px; display: flex; gap: 4px; align-items: center; }
+.credits {
+  background: radial-gradient(ellipse at 50% 130%, #413953, #232237 78%);
+  color: #fff9e9;
+  padding: 28px clamp(20px, 3vw, 42px) 32px;
+  box-shadow: inset 0 0 0 6px #232237, inset 0 0 0 7px #947751;
+  border-radius: 10px;
+  margin-bottom: 28px;
+}
+.credits h2 {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font: 550 14px/1.4 var(--font-cinzel), serif;
+  letter-spacing: .12em;
+  color: #f0ce94;
+}
+.credits h2::before, .credits h2::after { content: ""; flex: 1; border-top: 1px solid #947751; }
+.makers { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 5%; margin-top: 24px; }
+.makers > div { padding-left: 88px; background: url("/forge.svg") left 6px / 68px auto no-repeat; }
+.makers > div:last-child { background-image: url("/vesper-quill.svg"); background-size: 78px auto; }
+.makers h3 { font: 550 32px/1.1 var(--serif); }
+.makers p { font: 450 19px/1.28 var(--serif); color: #f5eada; }
+.makers .role { font: 550 13px/1.5 var(--font-geist-sans), sans-serif; color: #edcc94; margin: 4px 0 10px; }
+.makers summary { cursor: pointer; width: fit-content; padding: 12px 0 4px; font-size: 13px; color: #edcc94; }
+.makers summary:hover { text-decoration: underline; text-underline-offset: 4px; }
+.makers blockquote { margin-top: 6px; font: italic 500 21px/1.25 var(--serif); text-wrap: balance; }
 .journal footer { display: flex; gap: 18px; font-size: 13px; color: #65594e; padding: 22px 0 32px; border-top: 1px solid var(--edge); }
 .journal footer p { max-width: 800px; }
 .journal footer p a { display: inline; text-decoration: underline; }
@@ -139,6 +165,7 @@
   .choices button { font-size: 11px; }
 }
 @media (max-width: 840px) {
+  .makers { grid-template-columns: 1fr; }
   .spread { grid-template-columns: 100%; margin: 22px 0; gap: 16px; }
   .intro { max-width: 76%; }
   .engraving { right: -10%; }
@@ -149,6 +176,10 @@
   .response { min-height: 0; }
 }
 @media (max-width: 620px) {
+  .makers > div { padding: 0; background-size: 48px auto; background-position: left top; }
+  .makers > div:last-child { background-size: 54px auto; }
+  .makers h3, .makers .role { padding-left: 64px; }
+  .makers h3 { font-size: 28px; }
   .intro { max-width: 100%; padding: 24px 0 12px; }
   .intro p { max-width: 96%; }
   .engraving { width: 138px; right: -32px; height: 138px; top: 0; opacity: .26; }

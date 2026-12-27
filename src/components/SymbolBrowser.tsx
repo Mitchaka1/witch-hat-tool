@@ -280,6 +280,7 @@ export default function SymbolBrowser() {
         )}
         <footer className={css.footer}>
           <span>Spell Forge is an unofficial fan project.</span>
+          <Link href="/journal#credits" prefetch={false}><BookOpen size={14} /> Game credits</Link>
           <a href="/demo" target="_blank" rel="noopener">
             Watch the playthrough <ArrowUpRight size={14} />
           </a>
