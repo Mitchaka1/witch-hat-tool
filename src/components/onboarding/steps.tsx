@@ -79,10 +79,9 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     title: "Draw a seal of your own",
     body: (
       <>
-        Open the workshop to ink magic circles freehand, then drop signs and sigils inside them. The
-        atelier tracks each ring and component — rotate, resize and nest them just like a witch laying
-        out a spell. Export a keepsake or transparent ink from the Workshop. For battle, bind
-        a known spell in Lessons or Arena.
+        Choose a guide in Practice, or draw freehand. Look in Matches for suggestions as you draw.
+        End practice to seal a circle, then add signs and sigils inside it. Use Export for
+        artwork or JSON to read the spell’s structure. For battle, bind a spell in Lessons or Arena.
       </>
     ),
     points: [

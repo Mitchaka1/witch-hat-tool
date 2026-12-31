@@ -193,20 +193,37 @@ test("cancel, lost capture and undo during a stroke leave the previous tap intac
   expect(button("Undo")).toBeDisabled();
 });
 
-test("symmetric matches prefer upright and old scores disappear before a new stroke commits", async () => {
-  const context = document.createElement("canvas").getContext("2d")!;
-  const pixels = new Uint8ClampedArray(64 * 64 * 4);
-  for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
-  const read = vi.spyOn(context, "getImageData").mockReturnValue({ data: pixels } as ImageData);
+test("taps and single straight lines wait for a distinguishing stroke", async () => {
   const canvas = await readyCanvas();
   const tap = { clientX: 250, clientY: 200 };
-  fireEvent.pointerDown(canvas, tap);
-  fireEvent.pointerUp(canvas, tap);
-  await screen.findByText(/Choose a match to replace/, {}, { timeout: 4000 });
+  draw(canvas, [tap]);
+  expect(await screen.findByText(/Add a bend/)).toBeVisible();
+  draw(canvas, [tap, { clientX: 300, clientY: 250 }]);
+  expect(await screen.findByText(/Add a bend/)).toBeVisible();
+  expect(screen.queryByText(/Shape similarity/)).toBeNull();
+});
+
+function mockIdenticalOutlines() {
+  const context = document.createElement("canvas").getContext("2d")!;
+  const pixels = new Uint8ClampedArray(64 * 64 * 4);
+  pixels.fill(255);
+  for (let i = 8; i < 56; i++) {
+    const offset = (i * 64 + i) * 4;
+    pixels.fill(0, offset, offset + 3);
+  }
+  return vi.spyOn(context, "getImageData").mockReturnValue({ data: pixels } as ImageData);
+}
+
+test("symmetric matches prefer upright and old scores disappear before a new stroke commits", async () => {
+  const read = mockIdenticalOutlines();
+  const canvas = await readyCanvas();
+  const tap = { clientX: 250, clientY: 200 };
+  draw(canvas, [tap, { clientX: 290, clientY: 240 }, { clientX: 250, clientY: 240 }]);
+  await screen.findByText(/Same drawing, two meanings/, {}, { timeout: 4000 });
   expect(screen.getAllByText(/0°$/)).toHaveLength(4);
   read.mockClear();
   fireEvent.pointerDown(canvas, tap);
-  expect(screen.queryByText(/Choose a match to replace/)).toBeNull();
+  expect(screen.queryByText(/Same drawing, two meanings/)).toBeNull();
   fireEvent.pointerMove(canvas, { clientX: 260, clientY: 220 });
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
   expect(read).not.toHaveBeenCalled();
@@ -290,15 +307,12 @@ test("a stale tab cannot overwrite or delete a newer draft", async () => {
 });
 
 test("undo after snapping restores practice, including a deliberately hidden guide", async () => {
-  const context = document.createElement("canvas").getContext("2d")!;
-  const pixels = new Uint8ClampedArray(64 * 64 * 4);
-  for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
-  vi.spyOn(context, "getImageData").mockReturnValue({ data: pixels } as ImageData);
+  mockIdenticalOutlines();
   const canvas = await readyCanvas();
   fireEvent.click(button("Practice Fire sigil"));
   fireEvent.click(button("Hide guide"));
-  draw(canvas, [{ clientX: 250, clientY: 200 }, { clientX: 270, clientY: 220 }]);
-  await screen.findByText(/Choose a match to replace/, {}, { timeout: 6000 });
+  draw(canvas, [{ clientX: 250, clientY: 200 }, { clientX: 270, clientY: 220 }, { clientX: 245, clientY: 220 }]);
+  await screen.findByText(/Same drawing, two meanings/, {}, { timeout: 6000 });
   fireEvent.click(screen.getByText("Fire"));
   expect(screen.queryByRole("button", { name: "End practice" })).toBeNull();
   fireEvent.click(button("Undo"));

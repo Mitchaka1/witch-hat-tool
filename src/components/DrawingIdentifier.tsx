@@ -4,8 +4,10 @@ import Image from "next/image";
 import Link from "next/link";
 import {
   BookOpen,
+  Braces,
   ClipboardPaste,
   Copy,
+  Download,
   Eraser,
   Eye,
   EyeOff,
@@ -39,6 +41,7 @@ import {
   useState,
 } from "react";
 import signsData from "@/data/signs.json";
+import { axisAngles, sketchVariants } from "@/lib/sketchVariants";
 import { smoothStroke } from "@/lib/smoothStroke";
 import { compareSignatures, prepareSignature, SIGNATURE_SIZE } from "@/lib/sparseScoring";
 import sigilsData from "@/data/sigils.json";
@@ -182,7 +185,9 @@ type InteractionState =
 const CANVAS_SIZE = 512;
 // Keep the logical page and recognition surfaces small; oversample display ink.
 const DISPLAY_SCALE = 2;
-const MATCH_THRESHOLD = 0.42;
+const MATCH_THRESHOLD = 0.74;
+const CLEAR_MATCH = 0.82;
+const CLOSE_MARGIN = 0.035;
 const LIVE_MATCH_DELAY = 100;
 const WORK_SLICE_MS = 6;
 const REFERENCE_BATCH_SIZE = 8;
@@ -198,7 +203,7 @@ const CANVAS_CENTER = { x: CANVAS_SIZE / 2, y: CANVAS_SIZE / 2 };
 const CANVAS_RADIUS = CANVAS_SIZE / 2;
 const MIN_SPELL_RADIUS = 28;
 const PASTE_STEP = 64;
-const IMPORT_MATCH_THRESHOLD = 0.48;
+const IMPORT_MATCH_THRESHOLD = MATCH_THRESHOLD;
 const IMPORT_MATCH_MARGIN = 0.08;
 const MIN_IMPORT_PIXELS = 18;
 // Test the smallest turn first in either direction, so symmetric matches stay upright.
@@ -251,21 +256,20 @@ function sigilAssetPath(sigil: RawSigil) {
   return fileName ? `/vectors/sigils/${fileName}` : null;
 }
 
-function compilerEffect(reference: PreparedReference) {
+function compilerEffect(reference: PreparedReference, includeLore: boolean) {
   return {
     id: reference.id,
     name: reference.name,
     kind: reference.type,
     category: reference.category,
-    description: reference.description,
-    spellsUsing: reference.spellsUsing,
+    ...(includeLore && { description: reference.description, spellsUsing: reference.spellsUsing }),
     compilerHint: {
       role:
         reference.type === "sigil"
           ? "noun/core magical element"
           : "modifier/adverbial instruction",
       operation: reference.category,
-      readableSummary: `${reference.name}: ${reference.description}`,
+      readableSummary: includeLore ? `${reference.name}: ${reference.description}` : reference.name,
     },
   };
 }
@@ -326,6 +330,7 @@ function signatureFromCanvas({ canvas, context, normalizedContext }: SignatureSu
 
   normalizedContext.fillStyle = "#ffffff";
   normalizedContext.fillRect(0, 0, SIGNATURE_SIZE, SIGNATURE_SIZE);
+  normalizedContext.imageSmoothingQuality = "high";
   normalizedContext.drawImage(
     canvas,
     bounds.minX,
@@ -390,30 +395,81 @@ function inkBounds(data: Uint8ClampedArray, width: number, height: number) {
   return maxX >= 0 ? { minX, minY, maxX, maxY } : null;
 }
 
+// A tap or a single straight stroke has no distinguishing features. Use
+// distance from the stroke's axis so a diagonal isn't mistaken for a shape.
+function hasShape(marks: Mark[]) {
+  const first = marks[0]?.points[0];
+  if (!first) return false;
+  let span = 0, dx = 0, dy = 0;
+  for (const mark of marks) {
+    for (const point of mark.points) {
+      const x = point.x - first.x, y = point.y - first.y;
+      const distance = Math.hypot(x, y);
+      if (distance > span) {
+        span = distance;
+        dx = x;
+        dy = y;
+      }
+    }
+  }
+  if (span < DRAW_LINE_WIDTH / 2) return false;
+  const minimum = span * Math.max(1.5, span * 0.08);
+  return marks.some(mark => mark.points.some(point =>
+    Math.abs((point.x - first.x) * dy - (point.y - first.y) * dx) >= minimum,
+  ));
+}
+
+function penSignature(context: CanvasRenderingContext2D, marks: Mark[], rotation: number) {
+  // Fit the rotated paths before stroking. Display pen width must not fill
+  // in small loops or make a tiny mark look denser than its full-size twin.
+  const angle = -rotation * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const mark of marks) {
+    for (const { x, y } of mark.points) {
+      const u = x * cos - y * sin, v = x * sin + y * cos;
+      left = Math.min(left, u);
+      right = Math.max(right, u);
+      top = Math.min(top, v);
+      bottom = Math.max(bottom, v);
+    }
+  }
+  const span = Math.max(right - left, bottom - top);
+  const stroke = 2.6;
+  const size = SIGNATURE_SIZE;
+  const scale = (size - 10 - stroke) / span;
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, size, size);
+  context.save();
+  context.translate((size - (left + right) * scale) / 2, (size - (top + bottom) * scale) / 2);
+  context.scale(scale, scale);
+  context.rotate(angle);
+  drawSymbolMarks(context, marks, stroke / scale);
+  context.restore();
+  const pixels = context.getImageData(0, 0, size, size).data;
+  const mask = new Uint8Array(size * size);
+  for (let i = 0; i < mask.length; i++) mask[i] = pixels[i * 4] < 150 ? 1 : 0;
+  return prepareSignature(mask);
+}
+
 async function rankMatches(
   marks: Mark[],
   references: PreparedReference[],
-  lineWidth: number,
+  imported: boolean,
   cancelled?: () => boolean,
 ): Promise<MatchResult[]> {
-  const bounds = marksBounds(marks);
-  if (!bounds || !references.length) return [];
-
-  // Reuse a tight, centered surface so rotations near the edge don't clip.
-  const span = Math.ceil(Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) + lineWidth + 2);
-  if (!Number.isFinite(span)) return [];
-  const size = Math.min(span, CANVAS_SIZE);
-  const surface = createSignatureSurface(size);
-  if (!surface) return [];
-  const { context } = surface;
-  const ranked = references.map((reference) => ({ ...reference, score: 0, detectedRotation: 0 }));
-  let sliceStart = performance.now();
-  for (const rotation of ROTATION_MATCH_STEPS) {
-    if (performance.now() - sliceStart >= WORK_SLICE_MS) {
-      await waitForPaint();
-      sliceStart = performance.now();
-    }
-    if (cancelled?.()) return [];
+  if (!references.length || !hasShape(marks)) return [];
+  // Imported marks are already horizontal runs of ink pixels, not pen paths.
+  const bounds = imported ? marksBounds(marks) : null;
+  const span = bounds ? Math.hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY) + IMPORT_LINE_WIDTH + 2 : 0;
+  const size = Math.min(Math.ceil(span), CANVAS_SIZE);
+  const surface = bounds ? createSignatureSurface(size) : null;
+  const pen = imported ? null : createCanvas().getContext("2d", { willReadFrequently: true });
+  if (!pen && !surface) return [];
+  function atRotation(sketch: Mark[], rotation: number) {
+    if (pen) return penSignature(pen, sketch, rotation);
+    if (!surface || !bounds) return null;
+    const { context } = surface;
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, size, size);
     context.save();
@@ -421,24 +477,75 @@ async function rankMatches(
     if (span > size) context.scale(size / span, size / span);
     context.rotate((-rotation * Math.PI) / 180);
     context.translate(-(bounds.minX + bounds.maxX) / 2, -(bounds.minY + bounds.maxY) / 2);
-    drawSymbolMarks(context, marks, lineWidth);
+    drawSymbolMarks(context, marks, IMPORT_LINE_WIDTH);
     context.restore();
-
-    const drawing = signatureFromCanvas(surface);
-    if (!drawing || drawing.inkIndices.length < 12) {
-      if (rotation === 0) return [];
-      continue;
-    }
-    for (const match of ranked) {
-      const score = compareSignatures(drawing, match);
-      // Ignore tiny rasterization differences between equivalent orientations.
-      if (score > match.score + 0.002) {
-        match.score = score;
-        match.detectedRotation = canonicalRotation(match, rotation);
+    return signatureFromCanvas(surface);
+  }
+  const ranked = references.map((reference) => ({ ...reference, score: 0, detectedRotation: 0 }));
+  const leaders = (count: number) => [...ranked].sort((a, b) => b.score - a.score).slice(0, count);
+  let sliceStart = performance.now();
+  async function scan(sketch: Mark[], angles: Set<number>, refine: number, original?: number[]) {
+    let coarse = angles.size;
+    for (const rotation of angles) {
+      if (performance.now() - sliceStart >= WORK_SLICE_MS) {
+        await waitForPaint();
+        sliceStart = performance.now();
       }
+      if (cancelled?.()) return false;
+      const drawing = atRotation(sketch, rotation);
+      if (!drawing || drawing.inkIndices.length < 12) {
+        if (!original && rotation === 0) return false;
+      } else {
+        for (const [i, match] of ranked.entries()) {
+          const fit = compareSignatures(drawing, match);
+          // Charge for straightening. Always blend with the original score;
+          // repeated guesses must never compound their own gains.
+          const score = original ? 0.2 * original[i] + 0.8 * (fit - 0.012) : fit;
+          // Ignore tiny rasterization differences between equivalent orientations.
+          if (score > match.score + 0.002) {
+            match.score = score;
+            match.detectedRotation = canonicalRotation(match, rotation);
+          }
+        }
+      }
+      // Extend the same scan only around the leading orientations.
+      if (--coarse === 0 && refine) {
+        for (const { detectedRotation } of leaders(refine)) {
+          for (const delta of [-5, 5]) angles.add((detectedRotation + delta + 360) % 360);
+        }
+      }
+    }
+    return true;
+  }
+
+  if (!await scan(marks, new Set(ROTATION_MATCH_STEPS), imported ? 0 : 6)) return [];
+  const [first, second] = leaders(2);
+  if (pen && (first.score < CLEAR_MATCH || (second && first.score - second.score < CLOSE_MARGIN))) {
+    const original = ranked.map(match => match.score);
+    for (const [index, sketch] of sketchVariants(marks).entries()) {
+      if (!hasShape(sketch)) continue;
+      // Share the shortlist across the whole library. Even a symbol that
+      // ranked poorly on the wobbly drawing can win on its straight edges.
+      const angles = new Set(leaders(index ? 4 : 6).map(match => match.detectedRotation));
+      if (!index) for (const angle of axisAngles(sketch)) angles.add(angle);
+      if (!await scan(sketch, angles, index ? 0 : 3, original)) return [];
     }
   }
   return ranked.sort((a, b) => b.score - a.score);
+}
+
+function sameOutline(a: PreparedReference, b: PreparedReference) {
+  return a.inkIndices.length === b.inkIndices.length &&
+    a.signature.every((pixel, index) => pixel === b.signature[index]);
+}
+
+function matchHint([first, second]: MatchResult[]) {
+  if (first.score < MATCH_THRESHOLD) return "No close match yet. Try adding detail.";
+  if (second && sameOutline(first, second)) return "Same drawing, two meanings. Choose sign or sigil.";
+  if (second && first.score - second.score < CLOSE_MARGIN) {
+    return "Close call. Add detail or choose a match.";
+  }
+  return "Choose a match to replace your mark.";
 }
 
 function canonicalRotation(reference: SymbolReference, degrees: number) {
@@ -1456,6 +1563,7 @@ const tools = [
 ] as const;
 
 const panels = [
+  { id: "practice", label: "Practice", icon: BookOpen },
   { id: "matches", label: "Matches", icon: ScanLine },
   { id: "symbols", label: "Symbols", icon: Library },
   { id: "inspect", label: "Inspect", icon: SlidersHorizontal },
@@ -1508,7 +1616,10 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   const [glowingCircleIds, setGlowingCircleIds] = useState<Set<string>>(new Set());
   const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
   const [importState, setImportState] = useState<ImportState | null>(null);
-  const [panel, setPanel] = useState<(typeof panels)[number]["id"]>("matches");
+  const [panel, setPanel] = useState<(typeof panels)[number]["id"]>("practice");
+  const [dataOpen, setDataOpen] = useState(false);
+  const [browseGuides, setBrowseGuides] = useState(false);
+  const [guideQuery, setGuideQuery] = useState("");
   const [replacing, setReplacing] = useState(false);
   const [query, setQuery] = useState("");
   const [zoom, setZoom] = useState(1);
@@ -1645,6 +1756,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
         selectedCircleId: null,
       });
       setDraftState("active");
+      setPanel(active?.marks.length ? "matches" : "inspect");
       setStatus("Draft restored. Pick up where you left off.");
     } catch {
       setDraftWarning("Could not restore this draft. Reload to retry or discard it to start over.");
@@ -1660,7 +1772,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
       const ranked = await rankMatches(
         activeSymbol.marks,
         preparedSymbols.filter((reference) => activeType === "all" || reference.type === activeType),
-        activeSymbol.imported ? IMPORT_LINE_WIDTH : DRAW_LINE_WIDTH,
+        Boolean(activeSymbol.imported),
         cancelled,
       );
       if (cancelled()) return;
@@ -1789,9 +1901,16 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   function practiceMark(reference?: PreparedReference) {
     setPractice(reference && practiceKey(reference));
     setGuideVisible(true);
-    setActiveType("all");
-    startNewSymbol();
-    setStatus("");
+    if (reference) {
+      setActiveType("all");
+      startNewSymbol();
+      setPanel("practice");
+      setBrowseGuides(false);
+      setGuideQuery("");
+      setStatus("");
+    } else {
+      chooseTool("pen");
+    }
     canvasViewportRef.current?.scrollIntoView?.({ block: "nearest" });
   }
 
@@ -2882,15 +3001,6 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
     }
   }
 
-  async function copyGrammarText(text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      setStatus("Copied spell grammar.");
-    } catch {
-      setStatus("Clipboard unavailable. Select the text to copy it.");
-    }
-  }
-
   function pasteClipboard() {
     if (!clipboard) {
       return;
@@ -3354,6 +3464,9 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
   const starters = ["sigil-fire", "sigil-water", "sigil-wind", "sign-column"]
     .map((key) => preparedSymbols.find((reference) => practiceKey(reference) === key))
     .filter((item): item is PreparedReference => Boolean(item));
+  const guides = browseGuides ? preparedSymbols.filter(reference =>
+    `${reference.name} ${reference.type}`.toLowerCase().includes(guideQuery.trim().toLowerCase()),
+  ) : starters;
   const filters = (
     <div className={styles.filters} role="group" aria-label="Symbol type">
       {(["all", "sign", "sigil"] as const).map((type) => (
@@ -3416,6 +3529,10 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                 <Upload /><span>Import<span className={styles.long}> spell</span></span>
               </button>
               <SpellExport disabled={busy || !hasInk || missingImages.length > 0} capture={capture} />
+              <button type="button" className={styles.jsonButton} title="View spell data and grammar"
+                aria-label="Spell data (JSON)" aria-haspopup="dialog" onClick={() => setDataOpen(true)}>
+                <Braces /> JSON
+              </button>
             </div>
           </fieldset>
 
@@ -3485,7 +3602,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                   {guideVisible ? <EyeOff /> : <Eye />} {guideVisible ? "Hide" : "Show"}
                 </button>
                 <button type="button" title="End practice" aria-label="End practice"
-                  onClick={() => practiceMark()}><X /></button>
+                  onClick={() => practiceMark()}><X /> End practice</button>
               </div>
             )}
             <p role="status" id="workshop-hint" className={guide ? "sr-only" : styles.hint}>
@@ -3517,9 +3634,12 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
           <div role="group" aria-label="Workshop panels" className={styles.tabs}>
             {panels.map(({ id, icon: Icon, label }) => (
               <button key={id} type="button" aria-pressed={panel === id}
-                onClick={() => {
+                onClick={(event) => {
                   setReplacing(false);
                   setPanel(id);
+                  if (window.matchMedia?.("(max-width: 900px)").matches) {
+                    event.currentTarget.parentElement?.scrollIntoView({ block: "start" });
+                  }
                 }}><Icon />{label}</button>
             ))}
           </div>
@@ -3527,6 +3647,53 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
           <div className={styles.content} key={panel}>
             {isReady && preparedSymbols.length === 0 && panel !== "inspect" && (
               <p role="alert">Symbols couldn’t load. Freehand drawing is still available.</p>
+            )}
+            {panel === "practice" && (
+              <>
+                <h2>{browseGuides ? "All tracing guides" : "Trace a symbol"}</h2>
+                <p>{guide
+                  ? `Practicing ${guide.name} ${guide.type}. Draw to see matches. End practice to seal circles.`
+                  : "Pick an outline to trace, or draw freehand. Matches open as you draw."}</p>
+                {browseGuides && (
+                  <label className={styles.search}>
+                    <Search />
+                    <input aria-label="Search guides" placeholder="Search by name, sign or sigil" type="search"
+                      value={guideQuery} onChange={(event) => setGuideQuery(event.target.value)} />
+                  </label>
+                )}
+                {preparedSymbols.length > 0 && (
+                  <button type="button" className={styles.browse} onClick={() => {
+                    setGuideQuery("");
+                    setBrowseGuides(!browseGuides);
+                  }}>
+                    <Library /> {browseGuides ? "Back to starters" : `Browse all ${preparedSymbols.length} guides`}
+                  </button>
+                )}
+                <div className={styles.starters}>
+                  {guides.map((reference) => (
+                    <button key={referenceKey(reference)} type="button"
+                      aria-label={`Practice ${reference.name} ${reference.type}`}
+                      aria-pressed={guide === reference} onClick={() => practiceMark(reference)}>
+                      {reference.assetPath && <Image src={reference.assetPath} alt="" width={76} height={76} />}
+                      {reference.name}
+                      <small>{reference.type}</small>
+                    </button>
+                  ))}
+                </div>
+                {!isReady && <p>Loading guides…</p>}
+                {browseGuides && !guides.length && <p>No guides found. Try another name.</p>}
+                {!browseGuides && (
+                  <>
+                    <div className={styles.rule} />
+                    <h3>Ready for a full spell?</h3>
+                    <p>Workshop sketches stay here. To prepare a spell for the Arena,{" "}
+                      <Link className="font-semibold text-ink underline" href="/study">
+                        {!hasInk && !guide ? "try guided seal practice" : "bind a seal in Lessons"}
+                      </Link>.
+                    </p>
+                  </>
+                )}
+              </>
             )}
             {panel === "matches" && (
               <>
@@ -3536,17 +3703,10 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                     disabled={isDrawing || !preparedSymbols.length || !activeSymbol}
                     aria-label="Refresh matches" title="Refresh matches"><RefreshCw /></button>
                 </div>
-                <p>Workshop sketches stay here. For arena spells,{" "}
-                  <Link className="font-semibold text-ink underline" href="/study">
-                    {!hasInk && !guide ? "try guided seal practice" : "bind a seal in Lessons"}
-                  </Link>.
-                </p>
                 {filters}
                 {filteredMatches.length ? (
                   <>
-                    <p>{recovery ? "These are symbol matches, not a sealed ring." :
-                      <>{filteredMatches[0].score < MATCH_THRESHOLD ? "No close match yet. " : ""}
-                        Choose a match to replace your mark.</>}</p>
+                    <p>{recovery ? "These are symbol matches, not a sealed ring." : matchHint(filteredMatches)}</p>
                     <div className={styles.rows}>
                       {filteredMatches.map((match) => (
                         <button key={referenceKey(match)} type="button"
@@ -3555,7 +3715,7 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                           <span><strong>{match.name}</strong>
                             <small>{match.type} · {categoryLabel(match.category)} · {match.detectedRotation}&deg;</small>
                           </span>
-                          <b>{Math.round(match.score * 100)}%</b>
+                          <b title="Shape similarity"><span className="sr-only">Shape similarity </span>{Math.round(match.score * 100)}%</b>
                         </button>
                       ))}
                     </div>
@@ -3565,29 +3725,15 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                     <p>{isDrawing ? "Finish your stroke to see matches." :
                       activeSymbol && !isReady ? "Loading symbols to compare your ink..." :
                       activeSymbol && matchSet?.marks === activeSymbol.marks && matchSet.type === activeType ?
-                        "No matches yet. Try adding ink or changing the filter." :
+                        "Add a bend or another stroke to see matches." :
                       activeSymbol && preparedSymbols.length ? "Comparing your ink…" :
                       guide ? `Trace the ${guide.name} ${guide.type} to compare your ink. End practice to draw spell circles.` :
                       "Draw one mark at a time. Choose a match to turn your sketch into a symbol."}</p>
-                    <div className={styles.rule} />
-                    <h3>Practice a mark</h3>
-                    <p>Pick a guide to trace on the canvas.</p>
-                    <div className={styles.starters}>
-                      {starters.map((reference) => (
-                        <button key={referenceKey(reference)} type="button"
-                          aria-label={`Practice ${reference.name} ${reference.type}`}
-                          aria-pressed={guide === reference} onClick={() => practiceMark(reference)}>
-                          {reference.assetPath && <Image src={reference.assetPath} alt="" width={76} height={76} />}
-                          {reference.name}
-                        </button>
-                      ))}
-                    </div>
-                    <button className={styles.primary} type="button" onClick={() => {
-                      setActiveType("all");
-                      setQuery("");
-                      setPanel("symbols");
-                      setReplacing(false);
-                    }}><BookOpen /> Browse all symbols</button>
+                    {!activeSymbol && !isDrawing && (
+                      <button className={styles.browse} type="button" onClick={() => setPanel("practice")}>
+                        <BookOpen /> Choose a tracing guide
+                      </button>
+                    )}
                   </>
                 )}
               </>
@@ -3639,7 +3785,11 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                   if (event.target instanceof HTMLInputElement && !event.repeat &&
                     (event.key.startsWith("Arrow") || event.key === " ")) rememberDrawing();
                 }}>
-                <h2>Selected component</h2>
+                <div className={styles.heading}>
+                  <h2>Inspect</h2>
+                  <button className={styles.jsonButton} type="button" aria-haspopup="dialog"
+                    onClick={() => setDataOpen(true)}><Braces /> Spell JSON</button>
+                </div>
                 {selectedCount > 1 ? (
                   <div className="space-y-3">
                     <p className="text-sm font-semibold text-ink">
@@ -3883,17 +4033,15 @@ export default function DrawingIdentifier({ initialPractice }: { initialPractice
                     Use Select to edit a symbol or spell circle. Drag across several to move them together.
                   </div>
                 )}
-                <SpellDetails
-                  symbols={symbols}
-                  circles={circles}
-                  importedInkLayers={importedInkLayers}
-                  onCopyGrammar={copyGrammarText}
-                />
               </div>
             )}
           </div>
         </aside>
       </div>
+      {dataOpen && (
+        <SpellDetails symbols={symbols} circles={circles} importedInkLayers={importedInkLayers}
+          close={() => setDataOpen(false)} />
+      )}
     </main>
   );
 }
@@ -3902,44 +4050,87 @@ function SpellDetails({
   symbols,
   circles,
   importedInkLayers,
-  onCopyGrammar,
+  close,
 }: Pick<DrawingSnapshot, "symbols" | "circles" | "importedInkLayers"> & {
-  onCopyGrammar: (text: string) => void;
+  close: () => void;
 }) {
+  const dialog = useRef<HTMLDialogElement>(null);
   const [grammarOpen, setGrammarOpen] = useState(false);
-  const [dataOpen, setDataOpen] = useState(false);
-  const needsSnapshot = grammarOpen || dataOpen;
+  const [includeLore, setIncludeLore] = useState(false);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+
   const snapshot = useMemo(
-    () => needsSnapshot ? buildSpellSnapshot(symbols, circles, importedInkLayers) : null,
-    [needsSnapshot, symbols, circles, importedInkLayers],
+    () => buildSpellSnapshot(symbols, circles, importedInkLayers, includeLore),
+    [symbols, circles, importedInkLayers, includeLore],
   );
-  const grammar = useMemo(
-    () => grammarOpen && snapshot ? readableSpellGrammar(snapshot) : null,
-    [grammarOpen, snapshot],
+  const text = useMemo(
+    () => grammarOpen ? readableSpellGrammar(snapshot) : JSON.stringify(snapshot, null, 2),
+    [snapshot, grammarOpen],
   );
-  const json = useMemo(
-    () => dataOpen && snapshot ? JSON.stringify(snapshot, null, 2) : null,
-    [dataOpen, snapshot],
-  );
+  const format = grammarOpen ? "grammar" : "JSON";
+  const empty = !symbols.length && !circles.length && !importedInkLayers.length;
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(`Copied ${format}.`);
+    } catch {
+      setNotice("Clipboard unavailable. Select the text or download the file.");
+    }
+  }
+
+  function download() {
+    const url = URL.createObjectURL(new Blob([text], { type: grammarOpen ? "text/plain" : "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = grammarOpen ? "spell-grammar.txt" : "spell-data.json";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   return (
-    <>
-      <details onToggle={(event) => setGrammarOpen(event.currentTarget.open)}>
-        <summary>Spell Grammar</summary>
-        {grammar !== null && (
-          <>
-            <button type="button" onClick={() => onCopyGrammar(grammar)} aria-label="Copy spell grammar">
-              <Copy /> Copy grammar
-            </button>
-            <pre>{grammar}</pre>
-          </>
+    <dialog ref={dialog} className={styles.dataDialog} aria-labelledby="spell-data-title"
+      onCancel={close} onKeyDown={event => event.stopPropagation()}
+      onClick={event => { if (event.target === dialog.current) close(); }}>
+      <div className={styles.dataSheet}>
+        <div className={styles.heading}>
+          <h2 id="spell-data-title">Spell data</h2>
+          <button type="button" aria-label="Close spell data" onClick={close}><X /></button>
+        </div>
+        <p>{empty ? "Draw a symbol or circle to see it here." :
+          `${circles.length} ${circles.length === 1 ? "circle" : "circles"} · ${symbols.length} ${symbols.length === 1 ? "symbol" : "symbols"}`}
+        </p>
+        <div className={styles.dataTools}>
+          <div className={styles.filters} role="group" aria-label="Data format">
+            <button type="button" aria-pressed={!grammarOpen}
+              onClick={() => { setGrammarOpen(false); setNotice(""); }}>JSON</button>
+            <button type="button" aria-pressed={grammarOpen}
+              onClick={() => { setGrammarOpen(true); setNotice(""); }}>Grammar</button>
+          </div>
+          <button type="button" disabled={grammarOpen && !circles.length} onClick={copy}>
+            <Copy /> Copy {format}
+          </button>
+          <button type="button" className={styles.primary} disabled={grammarOpen && !circles.length}
+            onClick={download}><Download /> Download {grammarOpen ? "TXT" : "JSON"}</button>
+        </div>
+        {!grammarOpen && symbols.some(symbol => symbol.replacement) && (
+          <label className={styles.lore}>
+            <input type="checkbox" checked={includeLore}
+              onChange={event => { setIncludeLore(event.target.checked); setNotice(""); }} />
+            Include wiki descriptions and examples (manga spoilers)
+          </label>
         )}
-      </details>
-      <details onToggle={(event) => setDataOpen(event.currentTarget.open)}>
-        <summary>Spell Data · JSON (may contain manga spoilers)</summary>
-        {json !== null && <pre>{json}</pre>}
-      </details>
-    </>
+        <pre key={format} tabIndex={0} aria-label={`Spell ${format}`}>{text}</pre>
+        <p role="status">{notice || (grammarOpen
+          ? "Grammar describes the symbols inside each closed circle."
+          : "JSON describes the layout and includes your notes. Use Export to save the artwork.")}</p>
+      </div>
+    </dialog>
   );
 }
 
@@ -4508,16 +4699,13 @@ function thresholdLayerDataUrl(imageData: ImageData) {
 }
 
 async function bestReferenceMatch(marks: Mark[], referencesToMatch: PreparedReference[]) {
-  const ranked = await rankMatches(marks, referencesToMatch, IMPORT_LINE_WIDTH);
+  const ranked = await rankMatches(marks, referencesToMatch, true);
   const best = ranked[0];
   if (!best) return null;
 
   // Identical outlines (notably both Repetitions) compete as one shape,
   // but cannot establish a sign/sigil identity on their own.
-  const runnerUp = ranked.findIndex((candidate) =>
-    candidate.inkIndices.length !== best.inkIndices.length ||
-    !candidate.signature.every((pixel, index) => pixel === best.signature[index]),
-  );
+  const runnerUp = ranked.findIndex((candidate) => !sameOutline(best, candidate));
   return {
     ...best,
     ambiguous: (runnerUp < 0 ? ranked.length : runnerUp) > 1,
@@ -4937,6 +5125,7 @@ function buildSpellSnapshot(
   symbols: DrawnSymbol[],
   circles: CircleComponent[],
   importedInkLayers: ImportedInkLayer[],
+  includeLore: boolean,
 ) {
   const symbolSnapshot = (symbol: DrawnSymbol, parent?: CircleComponent) => {
     const center = symbolCenter(symbol);
@@ -4954,12 +5143,14 @@ function buildSpellSnapshot(
             name: symbol.replacement.reference.name,
             type: symbol.replacement.reference.type,
             category: symbol.replacement.reference.category,
-            description: symbol.replacement.reference.description,
-            spellsUsing: symbol.replacement.reference.spellsUsing,
+            ...(includeLore && {
+              description: symbol.replacement.reference.description,
+              spellsUsing: symbol.replacement.reference.spellsUsing,
+            }),
           }
         : null,
       effect: symbol.replacement
-        ? compilerEffect(symbol.replacement.reference)
+        ? compilerEffect(symbol.replacement.reference, includeLore)
         : {
             id: null,
             name: "Freehand symbol",

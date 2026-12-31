@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 
 async function mark(page: Page, degrees: number) {
@@ -52,6 +53,79 @@ test("Workshop recovers a sketch and saves a named card and real transparent ink
   await page.keyboard.press("Escape");
   await expect(modal).toHaveCount(0);
   await expect(open).toBeEnabled();
+});
+
+test("practice stays accessible while matching and never becomes part of the spell", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/draw");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const json = button("Spell data (JSON)");
+  await expect(json).toBeInViewport();
+  await expect(button("Practice")).toBeInViewport();
+  await expect(button("Practice")).toHaveAttribute("aria-pressed", "true");
+  await button("Browse all 57 guides").click();
+  await page.getByRole("searchbox", { name: "Search guides" }).fill("Repetition");
+  await expect(button("Practice Repetition sign")).toBeVisible();
+  await button("Practice Repetition sigil").click();
+  await expect(page.getByAltText("Trace Repetition")).toBeInViewport();
+  await expect(button("Clear canvas")).toBeDisabled();
+  await mark(page, 360);
+  await expect(button("Matches")).toHaveAttribute("aria-pressed", "true");
+  await expect(button("Practice Repetition sign")).toHaveCount(0);
+  await button("Practice").click();
+  await expect(button("Practice Fire sigil")).toBeInViewport();
+  await button("End practice").click();
+  await json.click();
+  const dialog = page.getByRole("dialog", { name: "Spell data" });
+  const data = JSON.parse(await dialog.locator("pre").innerText());
+  expect(data.spells).toHaveLength(0);
+  expect(data.looseSymbols).toMatchObject([{ role: "freehand", reference: null }]);
+  await expect(dialog.getByRole("button", { name: "Download JSON" })).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});
+
+test("read, copy and download spell data without spoilers by default", async ({ page }) => {
+  await page.addInitScript(() => {
+    let copied = "";
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text: string) => { copied = text; },
+        readText: async () => copied,
+      },
+    });
+  });
+  await page.goto("/draw");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Spell data (JSON)").click();
+  const dialog = page.getByRole("dialog", { name: "Spell data" });
+  await expect(dialog.getByText(/Draw a symbol or circle/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).not.toBeVisible();
+  await mark(page, 360);
+  await button("Symbols").click();
+  await button("Insert Fire sigil").click();
+  await button("Spell JSON").click();
+  const pre = dialog.locator("pre");
+  const text = await pre.innerText();
+  const ref = JSON.parse(text).spells[0].contents.symbols[0].reference;
+  expect(ref.id).toBe("fire");
+  expect(ref.description).toBeUndefined();
+  expect(text).not.toContain("spellsUsing");
+  await button("Copy JSON").click();
+  await expect(dialog.getByRole("status")).toHaveText("Copied JSON.");
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toEqual(JSON.parse(text));
+  await dialog.getByRole("checkbox").check();
+  const withLore = await pre.innerText();
+  expect(JSON.parse(withLore).spells[0].contents.symbols[0].reference.description).toBeTruthy();
+  const waiting = page.waitForEvent("download");
+  await button("Download JSON").click();
+  const download = await waiting;
+  expect(download.suggestedFilename()).toBe("spell-data.json");
+  expect(await readFile(await download.path(), "utf8")).toBe(withLore);
+  await button("Grammar").click();
+  await expect(pre).toContainText("Fire");
+  await button("Close spell data").click();
+  await expect(button("Copy")).toBeEnabled();
 });
 
 test("a shared symbol opens safely and Back returns to filtered results", async ({ page }) => {

@@ -15,6 +15,13 @@ test("corners, reversals and a closing endpoint survive smoothing", () => {
   expect(smoothStroke(stroke)).toEqual(stroke);
 });
 
+test("sparse samples on a tall diamond do not collapse its width", () => {
+  const points = [{ x: 0, y: -90 }, { x: 40, y: 0 }, { x: 0, y: 90 },
+    { x: -40, y: 0 }, { x: 0, y: -90 }];
+  const stroke = smoothStroke(points);
+  expect(stroke[1].x - stroke[3].x).toBeGreaterThan(76);
+});
+
 test("softens jitter without moving straight samples or modifying the input", () => {
   const stroke = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 10, y: 0 },
     { x: 15, y: 2 }, { x: 20, y: 0 }] as const;

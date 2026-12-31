@@ -20,8 +20,8 @@ export function smoothStroke(points: readonly Point[]): Point[] {
     const a = Math.hypot(ax, ay);
     const b = Math.hypot(bx, by);
     if (ax * bx + ay * by > 0.5 * a * b) {
-      // Equal distances along both legs avoid pulling a slow sample toward a fast one.
-      const weight = Math.min(a, b) / 4;
+      // Limit how far a corner can move when a fast gesture yields few samples.
+      const weight = Math.min(a, b, 6) / 4;
       stroke[i] = {
         x: point.x + weight * (bx / b - ax / a),
         y: point.y + weight * (by / b - ay / a),
